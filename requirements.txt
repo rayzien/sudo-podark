@@ -3,7 +3,7 @@ python-dotenv==1.0.0
 Pillow
 ImageHash
 discum
-websockets
+aiohttp
 watchdog
 onnxruntime
 numpy

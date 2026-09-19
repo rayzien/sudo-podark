@@ -113,7 +113,7 @@ function connectWebSocket() {
     const badge = document.getElementById('net-badge');
     const badgetxt = document.getElementById('badge-txt');
     
-    socket = new WebSocket('ws://' + window.location.hostname + ':8086');
+    socket = new WebSocket('ws://' + window.location.host + '/ws');
 
     socket.onopen = () => {
         if (badge && badgetxt) {
@@ -556,8 +556,11 @@ function clearHistory() {
 }
 
 async function pushConfig() {
+    // Use WebSocket if available, otherwise fall back to HTTP
+    // NEVER send via both — concurrent writes corrupt config.txt
     if (socket && socket.readyState === WebSocket.OPEN) {
         socket.send(JSON.stringify({ type: 'update_config', data: localConfig }));
+        return;
     }
     try {
         await fetch('/api/config', {
@@ -636,7 +639,7 @@ function toggleRestrictSelf() {
     pushConfig();
 }
 
-async function loadUserProfiles() {
+async function loadUserProfiles(saveToConfig = false) {
     const input = document.getElementById('listener_id');
     const container = document.getElementById('user-profiles-container');
     if (!input || !container) return;
@@ -650,11 +653,13 @@ async function loadUserProfiles() {
         input.value = ids.join(', ');
     }
     
-    let configIds = [...ids];
-    if (selfListenEnabled) configIds.unshift('self');
-    
-    localConfig.listener_id = configIds.join(',');
-    pushConfig();
+    // Only save config when user explicitly edited the field (not on render)
+    if (saveToConfig) {
+        let configIds = [...ids];
+        if (selfListenEnabled) configIds.unshift('self');
+        localConfig.listener_id = configIds.join(',');
+        pushConfig();
+    }
     
     if (ids.length === 0) {
         container.innerHTML = '';
@@ -980,10 +985,11 @@ function showEditAccountForm(idx, isNew = false) {
             <input type="text" id="edit_token_${idx}" value="${currentToken}" placeholder="Paste Discord token here">
         </div>
 
+        <div id="token_preview_${idx}" style="margin-top:12px; min-height:0; transition: all 0.3s ease;"></div>
+
         <div class="form-group" style="margin-top:20px;">
             <label style="display:block; font-family:'Space Grotesk'; font-size:12px; margin-bottom:5px; color:rgba(255,255,255,0.7);">Target Channels</label>
             <input type="text" id="edit_channels_${idx}" value="${currentChannels}" placeholder="Selected Channel IDs (comma separated)">
-            <button type="button" class="btn btn-ghost-dark" style="width:100%; margin-top:10px;" onclick="loadDiscordServersForEdit(${idx})">Fetch Servers & Channels</button>
             <div id="edit_servers_container_${idx}" style="margin-top:10px; max-height:250px; overflow-y:auto; border:1px solid rgba(255,255,255,0.1); padding:10px; border-radius:4px; display:none; flex-direction:column; gap:10px;"></div>
         </div>
 
@@ -999,7 +1005,39 @@ function showEditAccountForm(idx, isNew = false) {
     </div>`;
 
     container.innerHTML = html;
+
+    // Auto-preview: fetch and show profile when token is entered
+    const tokenInput = document.getElementById(`edit_token_${idx}`);
+    let previewTimer = null;
+    const doPreview = () => {
+        clearTimeout(previewTimer);
+        previewTimer = setTimeout(() => {
+            const val = tokenInput.value.trim();
+            if (val.length > 20) {
+                fetchAndInjectProfileData(val, `token_preview_${idx}`);
+                loadDiscordServersForEdit(idx);
+                // Auto-save the token so it persists without clicking save
+                const tKey = idx === 1 ? 'token' : 'token2';
+                if (localConfig[tKey] !== val) {
+                    localConfig[tKey] = val;
+                    pushConfig();
+                }
+            } else {
+                const prev = document.getElementById(`token_preview_${idx}`);
+                if (prev) prev.innerHTML = '';
+            }
+        }, 400);
+    };
+    tokenInput.addEventListener('input', doPreview);
+    tokenInput.addEventListener('paste', () => setTimeout(doPreview, 50));
+
+    // If editing existing token, show preview immediately
+    if (currentToken && currentToken.trim().length > 20) {
+        fetchAndInjectProfileData(currentToken, `token_preview_${idx}`);
+        loadDiscordServersForEdit(idx);
+    }
 }
+
 
 function loadDiscordServersForEdit(idx) {
     const tokenInput = document.getElementById(`edit_token_${idx}`);
@@ -1264,7 +1302,7 @@ window.addEventListener('load', () => {
     document.querySelectorAll('input[type="text"], input[type="password"], select').forEach(input => {
         input.addEventListener('change', () => {
             const id = input.id;
-            if (id && !id.startsWith('react') && id !== 'searchPokemon' && !id.startsWith('edit_') && !input.closest('#profiles-container')) {
+            if (id && !id.startsWith('react') && id !== 'searchPokemon' && id !== 'filterPokemon' && !id.startsWith('edit_') && !input.closest('#profiles-container')) {
                 localConfig[id] = input.value;
                 pushConfig();
             }

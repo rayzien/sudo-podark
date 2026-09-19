@@ -2,10 +2,9 @@ import os
 import json
 import time
 import asyncio
-import http.server
-import socketserver
 import threading
 import webbrowser
+from aiohttp import web
 from utils import read_config
 
 # SIGNATURE: DEPLOYED_BY_RAYZIEN_SECURE_HASH_8F3B92
@@ -16,6 +15,7 @@ INDEX_FILE = os.path.join(BASE_DIR, "pages", "index.html")
 WS_CLIENTS = set()
 LOGS = []
 HISTORY_FILE = os.path.join(BASE_DIR, "history.json")
+_config_lock = threading.Lock()
 
 def load_history():
     if os.path.exists(HISTORY_FILE):
@@ -99,9 +99,10 @@ def broadcast_engine_state(state, image_url=""):
 def broadcast_balance(coins):
     """Broadcast Pokecoins balance to UI and save to config."""
     try:
-        config = read_config()
-        config["pokecoins_balance"] = str(coins)
-        write_config(config)
+        with _config_lock:
+            config = read_config()
+            config["pokecoins_balance"] = str(coins)
+            write_config(config)
     except: pass
     _broadcast(json.dumps({"type": "balance_update", "data": str(coins)}))
 
@@ -118,69 +119,15 @@ async def _async_broadcast(message):
     disconnected = set()
     for ws in WS_CLIENTS.copy():
         try:
-            await ws.send(message)
+            await ws.send_str(message)
         except Exception:
             disconnected.add(ws)
     if disconnected:
         WS_CLIENTS -= disconnected
 
-async def _ws_handler(websocket):
-    global WS_CLIENTS
-    WS_CLIENTS.add(websocket)
-    add_log("Dashboard client connected. developed by rayzien (v4.0.0)")
-    add_log("⭐ Support the developer by checking out Premium! (/pages/premium.html)")
-    try:
-        config = read_config()
-        await websocket.send(json.dumps({"type": "config", "data": config}))
-        await websocket.send(json.dumps({"type": "logs", "data": LOGS[-50:]}))
-        await websocket.send(json.dumps({"type": "structured_logs", "data": STRUCTURED_LOGS}))
-        await websocket.send(json.dumps({"type": "balance_update", "data": config.get("pokecoins_balance", "0")}))
-
-        async for message in websocket:
-            try:
-                msg = json.loads(message)
-                msg_type = msg.get("type")
-
-                if msg_type == "update_config":
-                    config = read_config()
-                    config.update(msg.get("data", {}))
-                    write_config(config)
-                    add_log(f"Config updated: {list(msg.get('data', {}).keys())}")
-                    await _async_broadcast(json.dumps({"type": "config", "data": config}))
-
-                elif msg_type == "get_config":
-                    config = read_config()
-                    await websocket.send(json.dumps({"type": "config", "data": config}))
-
-                elif msg_type == "react":
-                    from interaction_handler import react_to_message
-                    channel_id = msg.get("channel_id")
-                    message_id = msg.get("message_id")
-                    emoji = msg.get("emoji")
-                    result = react_to_message(channel_id, message_id, emoji)
-                    await websocket.send(json.dumps({"type": "action_result", "data": result}))
-
-                elif msg_type == "click_button":
-                    from interaction_handler import click_button
-                    channel_id = msg.get("channel_id")
-                    message_id = msg.get("message_id")
-                    button_label = msg.get("button_label", "")
-                    custom_id = msg.get("custom_id", "")
-                    result = click_button(channel_id, message_id, button_label, custom_id)
-                    await websocket.send(json.dumps({"type": "action_result", "data": result}))
-
-                elif msg_type == "clear_history":
-                    clear_history()
-
-            except Exception as e:
-                add_log(f"WS message error: {e}")
-    except Exception:
-        pass
-    finally:
-        WS_CLIENTS.discard(websocket)
-
 def write_config(config_dict):
-    """Save the updated configuration config back to file."""
+    """Save the updated configuration config back to file.
+    NOTE: Callers must hold _config_lock before calling this."""
     config_path = os.path.join(BASE_DIR, "config.txt")
     try:
         with open(config_path, "w", encoding="utf-8") as f:
@@ -219,199 +166,251 @@ def _start_watchdog():
     except ImportError:
         add_log("WARNING: watchdog not installed. Live config reload disabled.")
 
-# ── HTTP Server — Serve pages/ and static assets ─────────────────────────────
+# ── WebSocket Handler (aiohttp) ──────────────────────────────────────────────
 
-class DashboardHandler(http.server.SimpleHTTPRequestHandler):
-    def do_OPTIONS(self):
-        self.send_response(200)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
-        self.end_headers()
+async def ws_handler(request):
+    """Handle WebSocket connections on /ws path."""
+    ws = web.WebSocketResponse()
+    await ws.prepare(request)
+    
+    WS_CLIENTS.add(ws)
+    add_log("Dashboard client connected. developed by rayzien (v4.0.0)")
+    add_log("⭐ Support the developer by checking out Premium! (/pages/premium.html)")
+    try:
+        config = read_config()
+        await ws.send_json({"type": "config", "data": config})
+        await ws.send_json({"type": "logs", "data": LOGS[-50:]})
+        await ws.send_json({"type": "structured_logs", "data": STRUCTURED_LOGS})
+        await ws.send_json({"type": "balance_update", "data": config.get("pokecoins_balance", "0")})
 
-    def do_POST(self):
-        try:
-            if self.path == "/api/config":
+        async for msg in ws:
+            if msg.type == web.WSMsgType.TEXT:
                 try:
-                    content_length = int(self.headers.get('Content-Length', 0))
-                    post_data = self.rfile.read(content_length)
-                    data = json.loads(post_data.decode('utf-8'))
-                    config = read_config()
-                    config.update(data)
-                    write_config(config)
-                    self.send_response(200)
-                    self.send_header("Content-type", "application/json")
-                    self.send_header("Access-Control-Allow-Origin", "*")
-                    self.end_headers()
-                    self.wfile.write(json.dumps({"status": "success", "config": config}).encode())
-                    return
-                except (ConnectionAbortedError, BrokenPipeError, ConnectionResetError, OSError):
-                    return
-                except Exception as e:
-                    self.send_response(500)
-                    self.send_header("Content-type", "application/json")
-                    self.send_header("Access-Control-Allow-Origin", "*")
-                    self.end_headers()
-                    self.wfile.write(json.dumps({"error": str(e)}).encode())
-                    return
-        except (ConnectionAbortedError, BrokenPipeError, ConnectionResetError, OSError):
-            pass
+                    data = json.loads(msg.data)
+                    msg_type = data.get("type")
 
-    def do_GET(self):
-        try:
-            if self.path == "/" or self.path == "/index.html":
-                self.send_response(200)
-                self.send_header("Content-type", "text/html; charset=utf-8")
-                self.end_headers()
-                try:
-                    with open(INDEX_FILE, "r", encoding="utf-8") as f:
-                        self.wfile.write(f.read().encode("utf-8"))
-                except FileNotFoundError:
-                    self.wfile.write(b"<h1>pages/index.html not found</h1>")
-            elif self.path == "/api/logs":
-                self.send_response(200)
-                self.send_header("Content-type", "application/json")
-                self.send_header("Access-Control-Allow-Origin", "*")
-                self.end_headers()
-                self.wfile.write(json.dumps(LOGS[-50:]).encode())
-            elif self.path == "/api/config":
-                self.send_response(200)
-                self.send_header("Content-type", "application/json")
-                self.send_header("Access-Control-Allow-Origin", "*")
-                self.end_headers()
-                self.wfile.write(json.dumps(read_config()).encode())
-            elif self.path.startswith("/api/discord/user?id="):
-                user_id = self.path.split("=")[1]
-                token = read_config().get("token", "")
-                self.send_response(200)
-                self.send_header("Content-type", "application/json")
-                self.send_header("Access-Control-Allow-Origin", "*")
-                self.end_headers()
-                try:
-                    import requests
-                    r = requests.get(f"https://discord.com/api/v9/users/{user_id}", headers={"Authorization": token}, timeout=5)
-                    self.wfile.write(r.content)
-                except (ConnectionAbortedError, BrokenPipeError, ConnectionResetError, OSError):
-                    pass
-                except Exception as e:
-                    self.wfile.write(json.dumps({"error": str(e)}).encode())
-            elif self.path.startswith("/api/discord/me"):
-                # Supports /api/discord/me?token=...
-                from urllib.parse import urlparse, parse_qs
-                query = parse_qs(urlparse(self.path).query)
-                token = query.get("token", [""])[0]
-                if not token:
-                    token = read_config().get("token", "")
-                    
-                self.send_response(200)
-                self.send_header("Content-type", "application/json")
-                self.send_header("Access-Control-Allow-Origin", "*")
-                self.end_headers()
-                try:
-                    import requests
-                    r = requests.get("https://discord.com/api/v9/users/@me", headers={"Authorization": token}, timeout=5)
-                    self.wfile.write(r.content)
-                except (ConnectionAbortedError, BrokenPipeError, ConnectionResetError, OSError):
-                    pass
-                except Exception as e:
-                    self.wfile.write(json.dumps({"error": str(e)}).encode())
-            elif self.path.startswith("/api/discord/guilds"):
-                from urllib.parse import urlparse, parse_qs
-                query = parse_qs(urlparse(self.path).query)
-                token = query.get("token", [""])[0]
-                if not token:
-                    token = read_config().get("token", "")
-                    
-                self.send_response(200)
-                self.send_header("Content-type", "application/json")
-                self.send_header("Access-Control-Allow-Origin", "*")
-                self.end_headers()
-                try:
-                    import requests
-                    r = requests.get("https://discord.com/api/v9/users/@me/guilds", headers={"Authorization": token}, timeout=5)
-                    self.wfile.write(r.content)
-                except (ConnectionAbortedError, BrokenPipeError, ConnectionResetError, OSError):
-                    pass
-                except Exception as e:
-                    self.wfile.write(json.dumps({"error": str(e)}).encode())
-            elif self.path.startswith("/api/discord/channels"):
-                from urllib.parse import urlparse, parse_qs
-                query = parse_qs(urlparse(self.path).query)
-                token = query.get("token", [""])[0]
-                if not token:
-                    token = read_config().get("token", "")
-                
-                # Extract guild_id safely
-                guild_id = query.get("guild_id", [""])[0]
-                if not guild_id and "=" in self.path:
-                    guild_id = self.path.split("=")[1].split("&")[0]
+                    if msg_type == "update_config":
+                        with _config_lock:
+                            config = read_config()
+                            config.update(data.get("data", {}))
+                            write_config(config)
+                        add_log(f"Config updated: {list(data.get('data', {}).keys())}")
+                        # Broadcast to OTHER clients only (skip sender to prevent echo loop)
+                        payload = json.dumps({"type": "config", "data": config})
+                        for other_ws in WS_CLIENTS.copy():
+                            if other_ws != ws:
+                                try:
+                                    await other_ws.send_str(payload)
+                                except Exception:
+                                    pass
 
-                self.send_response(200)
-                self.send_header("Content-type", "application/json")
-                self.send_header("Access-Control-Allow-Origin", "*")
-                self.end_headers()
-                try:
-                    import requests
-                    r = requests.get(f"https://discord.com/api/v9/guilds/{guild_id}/channels", headers={"Authorization": token}, timeout=5)
-                    self.wfile.write(r.content)
-                except (ConnectionAbortedError, BrokenPipeError, ConnectionResetError, OSError):
-                    pass
-                except Exception as e:
-                    self.wfile.write(json.dumps({"error": str(e)}).encode())
-            else:
-                self.directory = BASE_DIR
-                super().do_GET()
-        except (ConnectionAbortedError, BrokenPipeError, ConnectionResetError, OSError):
-            pass
+                    elif msg_type == "get_config":
+                        config = read_config()
+                        await ws.send_json({"type": "config", "data": config})
 
-    def log_message(self, format, *args):
+                    elif msg_type == "react":
+                        from interaction_handler import react_to_message
+                        channel_id = data.get("channel_id")
+                        message_id = data.get("message_id")
+                        emoji = data.get("emoji")
+                        result = react_to_message(channel_id, message_id, emoji)
+                        await ws.send_json({"type": "action_result", "data": result})
+
+                    elif msg_type == "click_button":
+                        from interaction_handler import click_button
+                        channel_id = data.get("channel_id")
+                        message_id = data.get("message_id")
+                        button_label = data.get("button_label", "")
+                        custom_id = data.get("custom_id", "")
+                        result = click_button(channel_id, message_id, button_label, custom_id)
+                        await ws.send_json({"type": "action_result", "data": result})
+
+                    elif msg_type == "clear_history":
+                        clear_history()
+
+                except Exception as e:
+                    add_log(f"WS message error: {e}")
+            elif msg.type in (web.WSMsgType.ERROR, web.WSMsgType.CLOSE):
+                break
+    except Exception:
         pass
+    finally:
+        WS_CLIENTS.discard(ws)
+    
+    return ws
 
-# ── Start Everything ─────────────────────────────────────────────────────────
+# ── HTTP API Handlers (aiohttp) ──────────────────────────────────────────────
 
-def start_server(http_port=8085, ws_port=8086, open_browser=True):
-    """Start HTTP server, WebSocket server, and watchdog. Opens browser."""
+async def handle_index(request):
+    """Serve the main dashboard page."""
+    if os.path.exists(INDEX_FILE):
+        return web.FileResponse(INDEX_FILE)
+    return web.Response(text="<h1>pages/index.html not found</h1>", content_type="text/html")
+
+async def handle_get_config(request):
+    return web.json_response(read_config())
+
+async def handle_post_config(request):
+    try:
+        data = await request.json()
+        with _config_lock:
+            config = read_config()
+            config.update(data)
+            write_config(config)
+        return web.json_response({"status": "success", "config": config})
+    except Exception as e:
+        return web.json_response({"error": str(e)}, status=500)
+
+async def handle_get_logs(request):
+    return web.json_response(LOGS[-50:])
+
+async def handle_discord_me(request):
+    token = request.query.get("token", "")
+    if not token:
+        token = read_config().get("token", "")
+    try:
+        import requests as req
+        r = await asyncio.to_thread(
+            lambda: req.get("https://discord.com/api/v9/users/@me",
+                          headers={"Authorization": token}, timeout=5)
+        )
+        return web.Response(body=r.content, content_type="application/json",
+                          headers={"Access-Control-Allow-Origin": "*"})
+    except Exception as e:
+        return web.json_response({"error": str(e)})
+
+async def handle_discord_user(request):
+    user_id = request.query.get("id", "")
+    token = read_config().get("token", "")
+    try:
+        import requests as req
+        r = await asyncio.to_thread(
+            lambda: req.get(f"https://discord.com/api/v9/users/{user_id}",
+                          headers={"Authorization": token}, timeout=5)
+        )
+        return web.Response(body=r.content, content_type="application/json",
+                          headers={"Access-Control-Allow-Origin": "*"})
+    except Exception as e:
+        return web.json_response({"error": str(e)})
+
+async def handle_discord_guilds(request):
+    token = request.query.get("token", "")
+    if not token:
+        token = read_config().get("token", "")
+    try:
+        import requests as req
+        r = await asyncio.to_thread(
+            lambda: req.get("https://discord.com/api/v9/users/@me/guilds",
+                          headers={"Authorization": token}, timeout=5)
+        )
+        return web.Response(body=r.content, content_type="application/json",
+                          headers={"Access-Control-Allow-Origin": "*"})
+    except Exception as e:
+        return web.json_response({"error": str(e)})
+
+async def handle_discord_channels(request):
+    token = request.query.get("token", "")
+    if not token:
+        token = read_config().get("token", "")
+    guild_id = request.query.get("guild_id", "")
+    try:
+        import requests as req
+        r = await asyncio.to_thread(
+            lambda: req.get(f"https://discord.com/api/v9/guilds/{guild_id}/channels",
+                          headers={"Authorization": token}, timeout=5)
+        )
+        return web.Response(body=r.content, content_type="application/json",
+                          headers={"Access-Control-Allow-Origin": "*"})
+    except Exception as e:
+        return web.json_response({"error": str(e)})
+
+async def handle_root_file(request):
+    """Serve safe root-level static files (images, favicon)."""
+    name = request.match_info.get('name', '')
+    allowed = {'logo.png', 'favicon.ico', 'response.png', 'pokemon.txt'}
+    if name in allowed:
+        fpath = os.path.join(BASE_DIR, name)
+        if os.path.exists(fpath):
+            return web.FileResponse(fpath)
+    raise web.HTTPNotFound()
+
+# ── CORS Middleware ───────────────────────────────────────────────────────────
+
+@web.middleware
+async def cors_middleware(request, handler):
+    if request.method == 'OPTIONS':
+        response = web.Response(status=200)
+        response.headers['Access-Control-Allow-Origin'] = '*'
+        response.headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS'
+        response.headers['Access-Control-Allow-Headers'] = 'Content-Type'
+        return response
+    
+    response = await handler(request)
+    response.headers['Access-Control-Allow-Origin'] = '*'
+    return response
+
+# ── Start Everything (Single Port) ───────────────────────────────────────────
+
+def start_server(port=8080, open_browser=True):
+    """Start unified HTTP + WebSocket server on a single port using aiohttp."""
     global _loop
 
     # 1. Start watchdog
     _start_watchdog()
 
-    # 2. Start HTTP server
-    def run_http():
-        for attempt in range(10):
-            try:
-                httpd = http.server.HTTPServer(("0.0.0.0", http_port), DashboardHandler)
-                add_log(f"Dashboard live at http://localhost:{http_port}")
-                httpd.serve_forever()
-                break
-            except Exception as e:
-                add_log(f"HTTP start failed (attempt {attempt+1}/10): {e}. Retrying in 2s...")
-                time.sleep(2)
+    # 2. Build aiohttp app
+    app = web.Application(middlewares=[cors_middleware])
 
-    threading.Thread(target=run_http, daemon=True).start()
+    # WebSocket endpoint
+    app.router.add_get('/ws', ws_handler)
 
-    # 3. Start WebSocket server
-    async def run_ws():
+    # API endpoints
+    app.router.add_get('/api/config', handle_get_config)
+    app.router.add_post('/api/config', handle_post_config)
+    app.router.add_get('/api/logs', handle_get_logs)
+    app.router.add_get('/api/discord/me', handle_discord_me)
+    app.router.add_get('/api/discord/user', handle_discord_user)
+    app.router.add_get('/api/discord/guilds', handle_discord_guilds)
+    app.router.add_get('/api/discord/channels', handle_discord_channels)
+
+    # Root page handler
+    app.router.add_get('/', handle_index)
+    app.router.add_get('/index.html', handle_index)
+
+    # Static file directories
+    for subdir in ['pages', 'common', 'assets', 'messages']:
+        dir_path = os.path.join(BASE_DIR, subdir)
+        if os.path.isdir(dir_path):
+            app.router.add_static(f'/{subdir}', dir_path)
+
+    # Root-level static files (logo, favicon, etc.) — must be LAST
+    app.router.add_get('/{name}', handle_root_file)
+
+    # 3. Run server in background thread
+    async def run():
         global _loop
         _loop = asyncio.get_event_loop()
-        import websockets
-        async with websockets.serve(_ws_handler, "0.0.0.0", ws_port):
-            add_log(f"WebSocket live at ws://localhost:{ws_port}")
-            await asyncio.Future()  # Run forever
+        runner = web.AppRunner(app, access_log=None)
+        await runner.setup()
+        site = web.TCPSite(runner, "0.0.0.0", port)
+        await site.start()
+        add_log(f"Dashboard live at http://localhost:{port}")
+        add_log(f"WebSocket available at ws://localhost:{port}/ws")
+        await asyncio.Future()  # Run forever
 
-    def ws_thread():
+    def server_thread():
         for attempt in range(10):
             try:
-                asyncio.run(run_ws())
+                asyncio.run(run())
                 break
             except Exception as e:
-                add_log(f"WebSocket start failed (attempt {attempt+1}/10): {e}. Retrying in 2s...")
+                add_log(f"Server start failed (attempt {attempt+1}/10): {e}. Retrying in 2s...")
                 time.sleep(2)
 
-    threading.Thread(target=ws_thread, daemon=True).start()
+    threading.Thread(target=server_thread, daemon=True).start()
 
     # 4. Open browser
     if open_browser:
         time.sleep(0.5)
-        webbrowser.open(f"http://localhost:{http_port}")
+        webbrowser.open(f"http://localhost:{port}")
         add_log("Browser opened automatically.")

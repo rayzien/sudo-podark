@@ -61,6 +61,11 @@ def run_spammer(bot, token):
             if spam_infinity:
                 max_count = 0
 
+            paused_until = float(config.get("spam_paused_until", "0"))
+            if time.time() < paused_until:
+                time.sleep(2)
+                continue
+
             if spam_enabled and spam_chan_raw:
                 # Check if count limit reached (only when not infinite)
                 if max_count > 0 and sent_count >= max_count:
@@ -89,10 +94,12 @@ def run_spammer(bot, token):
                         
                         # Save sent_count back to config.txt for full restart persistence
                         try:
+                            from web_server import _config_lock
                             from utils import write_config
-                            cur_cfg = read_config()
-                            cur_cfg["spam_sent_count"] = str(sent_count)
-                            write_config(cur_cfg)
+                            with _config_lock:
+                                cur_cfg = read_config()
+                                cur_cfg["spam_sent_count"] = str(sent_count)
+                                write_config(cur_cfg)
                         except Exception: pass
                         
                         limit_str = "∞" if (spam_infinity or max_count == 0) else f"{max_count}"

@@ -1,0 +1,13 @@
+target/
+node_modules/
+.git/
+.venv/
+__pycache__/
+*.onnx
+Cargo.lock
+Cargo.toml
+src/
+uv.lock
+*.md
+.gitignore
+.env

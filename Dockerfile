@@ -4,6 +4,7 @@ FROM python:3.11-slim
 WORKDIR /app
 
 ENV DOCKER=1
+ENV DARK_WORKER=1
 
 # Install system dependencies
 RUN apt-get update && apt-get install -y \
@@ -20,8 +21,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy project files
 COPY . .
 
-# Expose HTTP dashboard and WebSocket log streams
-EXPOSE 8085 8086
+# Expose single unified dashboard port
+EXPOSE 8080
 
-# Start the watchdog process which spins up the kernel
+# Run the worker directly — supervisor hot-reload is pointless in Docker
 CMD ["python", "main.py"]

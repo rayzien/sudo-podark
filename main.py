@@ -119,8 +119,8 @@ def main_worker():
 
     # 1. Start Dashboard
     is_cloud = os.environ.get("RENDER") == "true" or os.environ.get("DOCKER") == "1" or "PORT" in os.environ
-    http_port = int(os.environ.get("PORT", 8085))
-    web_server.start_server(http_port=http_port, ws_port=8086, open_browser=not is_cloud)
+    http_port = int(os.environ.get("PORT", 8080))
+    web_server.start_server(port=http_port, open_browser=not is_cloud)
 
     # 2. Read Configuration
     config = web_server.read_config()

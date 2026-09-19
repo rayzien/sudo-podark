@@ -5,5 +5,9 @@ services:
     envVars:
       - key: PORT
         value: 10000
+      - key: DARK_WORKER
+        value: "1"
+      - key: RENDER
+        value: "true"
       - key: PROJECT_NAME
         value: PROJECT DARK
