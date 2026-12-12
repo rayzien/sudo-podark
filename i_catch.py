@@ -4,11 +4,10 @@ import requests
 import time
 import random
 import threading
-import unicodedata
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dotenv import load_dotenv
-from utils import log_to_nexus, read_config, get_self_id
+from utils import log_to_nexus, read_config, write_config, adjust_pokecoins, clean_pokemon_name, normalize_hint_token, get_self_id
 from utility_controller import get_node_state, update_node_state
 
 # SIGNATURE: DEPLOYED_BY_RAYZIEN_SECURE_HASH_8F3B92
@@ -60,33 +59,103 @@ def print_and_log(msg, color_code=""):
         pass
 
 
-def _remember_pokemon(channel_id, pokemon_name, img_url=""):
-    """Stores newly observed Pokemon name in pokemon.txt and learns its spawn image hash.
-    Returns (added_to_txt, learned_visual)."""
-    clean = (pokemon_name or "").strip()
+def _extract_full_embed_text(content, embeds):
+    """Combines message text with embed titles, descriptions, fields, and footers for Pokécoin parsing."""
+    parts = [str(content or "")]
+    for embed in (embeds or []):
+        if not isinstance(embed, dict):
+            continue
+        if embed.get("title"):
+            parts.append(str(embed["title"]))
+        if embed.get("description"):
+            parts.append(str(embed["description"]))
+        for fld in (embed.get("fields") or []):
+            if isinstance(fld, dict):
+                if fld.get("name"):
+                    parts.append(str(fld["name"]))
+                if fld.get("value"):
+                    parts.append(str(fld["value"]))
+        footer = embed.get("footer")
+        if isinstance(footer, dict) and footer.get("text"):
+            parts.append(str(footer["text"]))
+    return " ".join(parts)
+
+
+def parse_earned_pokecoins(full_text):
+    """Sums all earned Pokécoin grants inside a Pokétwo catch or quest message."""
+    total = 0
+    for m in re.findall(r'(?:received|earned|\+)\s*\*?\*?([\d,]+)\*?\*?\s*pok[eé]coins?', str(full_text or ""), re.IGNORECASE):
+        try:
+            total += int(m.replace(",", ""))
+        except ValueError:
+            pass
+    return total
+
+
+def parse_balance_pokecoins(full_text):
+    """Extracts absolute Pokécoin balance from a Pokétwo balance message or embed."""
+    txt = str(full_text or "")
+    low = txt.lower()
+    if "congratulations" in low or "you caught" in low:
+        return None
+    patterns = (
+        r'(?:currently\s+have|have|balance|total)\s*(?::|\s)\s*\*?\*?([\d,]+)\*?\*?\s*pok[eé]coins?',
+        r'pok[eé]coins?\s*[:\-]\s*\*?\*?([\d,]+)\*?\*?',
+        r'pok[eé]coins?\s+\*?\*?([\d,]+)\*?\*?(?=\s|$|\n|shards)',
+    )
+    for pat in patterns:
+        m = re.search(pat, txt, re.IGNORECASE)
+        if m:
+            clean_val = m.group(1).replace(",", "")
+            if clean_val.isdigit():
+                return clean_val
+    return None
+
+
+def _load_basic_pokemon():
+    """Reads the static read-only baseline Pokemon list from pokemon.txt."""
+    if not os.path.exists(POKEMON_TXT_PATH):
+        return []
+    try:
+        with open(POKEMON_TXT_PATH, "r", encoding="utf-8") as f:
+            return [line.strip() for line in f if line.strip()]
+    except Exception:
+        return []
+
+
+def _load_merged_pokemon():
+    """Merges read-only basic pokemon.txt entries with Supabase advanced dictionary species."""
+    basic = _load_basic_pokemon()
+    merged = list(basic)
+    seen = {normalize_hint_token(p) for p in basic}
+    try:
+        import supabase
+        for extra in supabase.get_cached_dictionary_names():
+            tok = normalize_hint_token(extra)
+            if tok and tok not in seen:
+                seen.add(tok)
+                merged.append(extra)
+    except Exception:
+        pass
+    return merged
+
+
+def _remember_pokemon(channel_id, pokemon_name, img_url="", record_dictionary=False, source="fled", details="", rarity=None):
+    """Keeps pokemon.txt read-only, learns spawn visual signature, and records uncaught encounters in Supabase.
+    Returns (added_to_dictionary, learned_visual)."""
+    clean = clean_pokemon_name(pokemon_name)
     if not clean or clean.lower() == "pokemon":
+        CHANNEL_IMAGE_BYTES.pop(channel_id, None)
         return False, False
 
-    added_txt = False
+    added_dict = False
     learned_vis = False
-    try:
-        if os.path.exists(POKEMON_TXT_PATH):
-            with open(POKEMON_TXT_PATH, "r", encoding="utf-8") as f:
-                known = {line.strip().lower() for line in f if line.strip()}
-        else:
-            known = set()
-        if clean.lower() not in known:
-            with open(POKEMON_TXT_PATH, "a", encoding="utf-8") as f:
-                f.write(f"\n{clean.lower()}")
-            added_txt = True
-            print_and_log(f"[{PROJECT_NAME}] [AUTO-LEARN] Added new Pokémon to pokemon.txt: {clean}", "\033[92m")
-    except Exception as e:
-        print(f"[{PROJECT_NAME}] Failed updating pokemon.txt: {e}")
+    dhash_val = ""
 
-    img_bytes = CHANNEL_IMAGE_BYTES.get(channel_id)
+    img_bytes = CHANNEL_IMAGE_BYTES.pop(channel_id, None)
     if not img_bytes and img_url:
         try:
-            r = requests.get(img_url, timeout=8)
+            r = requests.get(img_url, timeout=4)
             if r.status_code == 200:
                 img_bytes = r.content
         except Exception:
@@ -94,12 +163,40 @@ def _remember_pokemon(channel_id, pokemon_name, img_url=""):
     if img_bytes:
         try:
             import visual_memory
+            dhash_val = visual_memory.compute_image_dhash(img_bytes) or ""
             if visual_memory.learn_pokemon_image(img_bytes, clean):
                 learned_vis = True
                 print_and_log(f"[{PROJECT_NAME}] [MEMORY] Learned visual signature for {clean} (will auto-catch next time).", "\033[96m")
         except Exception as e:
             print(f"[{PROJECT_NAME}] Visual memory save error: {e}")
-    return added_txt, learned_vis
+
+    if record_dictionary:
+        try:
+            import supabase
+            basic_tokens = {normalize_hint_token(p) for p in _load_basic_pokemon()}
+            is_new_species, entry = supabase.record_uncaught_pokemon(
+                clean,
+                rarity=rarity or get_rarity(clean),
+                source=source,
+                img_url=img_url,
+                dhash=dhash_val,
+                details=details,
+                basic_hint_tokens=basic_tokens,
+            )
+            if entry:
+                persisted = bool(entry.get("persisted"))
+                added_dict = bool(is_new_species and persisted)
+                if persisted:
+                    if is_new_species:
+                        print_and_log(f"[{PROJECT_NAME}] [AUTO-LEARN] Added new uncaught Pokémon to Supabase dictionary: {clean} ({entry.get('category', 'new_encounter')})", "\033[92m")
+                    else:
+                        print_and_log(f"[{PROJECT_NAME}] [DICTIONARY] Updated missed encounter in Supabase: {clean} (misses={entry.get('miss_count', 1)})", "\033[94m")
+                elif is_new_species:
+                    print_and_log(f"[{PROJECT_NAME}] [DICTIONARY] Cached uncaught Pokémon locally (Supabase offline): {clean}", "\033[94m")
+        except Exception as e:
+            print(f"[{PROJECT_NAME}] Supabase dictionary save error: {e}")
+
+    return added_dict, learned_vis
 
 
 SPECIAL_SPECIES = ["mew", "celebi", "jirachi", "deoxys", "phione", "manaphy", "darkrai", "shaymin", "arceus", "victini", "keldeo", "meloetta", "genesect", "diancie", "hoopa", "volcanion", "magearna", "marshadow", "zeraora", "meltan", "melmetal", "zarude", "calyrex", "articuno", "zapdos", "moltres", "mewtwo", "raikou", "entei", "suicune", "lugia", "ho-oh", "regirock", "regice", "registeel", "latias", "latios", "kyogre", "groudon", "rayquaza", "uxie", "mesprit", "azelf", "dialga", "palkia", "heatran", "regigigas", "giratina", "cresselia", "cobalion", "terrakion", "virizion", "tornadus", "thundurus", "reshiram", "zekrom", "landorus", "kyurem", "xerneas", "yveltal", "zygarde", "type: null", "silvally", "tapu koko", "tapu lele", "tapu bulu", "tapu fini", "cosmog", "cosmoem", "solgaleo", "lunala", "nihilego", "buzzwole", "pheromosa", "xurkitree", "celesteela", "kartana", "guzzlord", "necrozma", "poipole", "naganadel", "stakataka", "blacephalon", "zamazenta", "zacian", "eternatus", "kubfu", "urshifu", "regieleki", "regidrago", "glastrier", "spectrier", "enamorus"]
@@ -167,10 +264,9 @@ def classify_pokemon(image_url, hf_token, primary_model):
         except Exception as e:
             print(f"[{PROJECT_NAME}] Visual memory lookup error: {e}")
 
-        valid_pokemon = set()
-        if os.path.exists(POKEMON_TXT_PATH):
-            with open(POKEMON_TXT_PATH, "r", encoding="utf-8") as f:
-                valid_pokemon = {p.lower().strip() for p in f.read().splitlines() if p.strip()}
+        merged_pokes = _load_merged_pokemon()
+        valid_pokemon = {p.lower().strip() for p in merged_pokes}
+        valid_pokemon_tokens = {normalize_hint_token(p) for p in merged_pokes}
 
         # 1. Local PC -> PyTorch first (full Gen 1-9 support), with ONNX fallback
         if not is_deployment_env():
@@ -238,7 +334,7 @@ def classify_pokemon(image_url, hf_token, primary_model):
                 pred_name = pred.get("label", "").lower().strip()
                 if "_" in pred_name:
                     pred_name = pred_name.split("_")[-1]
-                if not valid_pokemon or pred_name in valid_pokemon:
+                if not valid_pokemon or pred_name in valid_pokemon or normalize_hint_token(pred_name) in valid_pokemon_tokens:
                     return (pred_name, pred.get("score", 0), model_id)
             return None
 
@@ -275,12 +371,7 @@ def classify_pokemon(image_url, hf_token, primary_model):
     return None
 
 
-def _normalize_hint_token(text):
-    """Normalizes spaces, dots, and hyphens into '-' while keeping '_' wildcards intact."""
-    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii").lower()
-    text = text.replace("\\_", "_").strip()
-    text = re.sub(r"[.\s'-]+", "-", text)
-    return text.strip("-")
+_normalize_hint_token = normalize_hint_token
 
 
 def extract_hint_matches(content, all_pokes):
@@ -388,13 +479,9 @@ def on_message(resp, bot, token):
         if author_id == POKETWO_ID and "congratulations" in content.lower():
             LAST_SUCCESSFUL_CATCH_TIME = time.time()
             try:
-                from web_server import _config_lock
-                from utils import write_config
-                with _config_lock:
-                    c = read_config()
-                    c["spam_paused_until"] = "0"
-                    write_config(c)
-            except Exception: pass
+                write_config({"spam_paused_until": "0"})
+            except Exception:
+                pass
             try:
                 # re is imported at top-level
                 level = "?"
@@ -405,10 +492,7 @@ def on_message(resp, bot, token):
                 if match:
                     level = match.group(1).strip()
                     raw_name = match.group(2).strip()
-                    # Clean raw_name: remove gender tags (:female:, :male:), IV percentage e.g. (36.02%), and trailing dots/exclamations
-                    clean_name = re.sub(r'<a?:[^:>]+:\d+>|:(?:female|male):', '', raw_name, flags=re.IGNORECASE)
-                    clean_name = re.sub(r'\([\d\.\%]+\)', '', clean_name)
-                    pokemon_name = clean_name.strip()
+                    pokemon_name = clean_pokemon_name(raw_name)
                 else:
                     # Fallback split attempt
                     if "caught a level" in content.lower():
@@ -416,9 +500,9 @@ def on_message(resp, bot, token):
                         parts = name_part.split()
                         if parts and parts[0].isdigit():
                             level = parts[0]
-                            pokemon_name = " ".join(parts[1:])
+                            pokemon_name = clean_pokemon_name(" ".join(parts[1:]))
                         else:
-                            pokemon_name = name_part
+                            pokemon_name = clean_pokemon_name(name_part)
 
                 rarity = get_rarity(pokemon_name)
                 
@@ -443,21 +527,30 @@ def on_message(resp, bot, token):
                 # Bulletproof Self Identification
                 from utils import get_self_info
                 info = get_self_info(token) if token else {}
-                u_id = info.get("id", "")
-                u_name = info.get("username", "").lower()
-                u_gname = info.get("global_name", "").lower()
+                u_id = str(info.get("id", "") or "")
+                if not u_id:
+                    session_user = getattr(getattr(getattr(bot, "gateway", None), "session", None), "user", None)
+                    if isinstance(session_user, dict):
+                        u_id = str(session_user.get("id", "") or "")
+                u_name = (info.get("username", "") or "").lower().strip()
+                u_gname = (info.get("global_name", "") or "").lower().strip()
 
                 cnt_lower = content.lower()
                 is_self = False
+                mentions = re.findall(r"<@!?(\d+)>", content)
 
-                if u_id and (u_id in content or f"<@{u_id}>" in content or f"<@!{u_id}>" in content):
+                if u_id and mentions:
+                    is_self = u_id in mentions
+                elif u_id and re.search(rf"(?<!\d){re.escape(u_id)}(?!\d)", content):
                     is_self = True
-                elif u_name and (f"@{u_name}" in cnt_lower or u_name in cnt_lower):
+                elif not mentions and u_name and re.search(rf"(?<!\w)@?{re.escape(u_name)}(?!\w)", cnt_lower):
                     is_self = True
-                elif u_gname and (f"@{u_gname}" in cnt_lower or u_gname in cnt_lower):
+                elif not mentions and u_gname and re.search(rf"(?<!\w)@?{re.escape(u_gname)}(?!\w)", cnt_lower):
                     is_self = True
-                elif time.time() - RECENT_SENT_CATCHES.get(channel_id, 0) < 20:
+                elif (not u_id or not mentions) and time.time() - RECENT_SENT_CATCHES.get(channel_id, 0) < 20:
                     is_self = True
+
+                RECENT_SENT_CATCHES.pop(channel_id, None)
 
                 status_str = "success" if is_self else "failed"
                 
@@ -467,30 +560,29 @@ def on_message(resp, bot, token):
                 except Exception:
                     pass
                 
-                img_url = CHANNEL_IMAGES.get(channel_id, "")
-                # Learn revealed Pokemon species & spawn artwork so missed catches succeed next time
-                added_txt, _ = _remember_pokemon(channel_id, pokemon_name, img_url)
-                learned_label = pokemon_name if added_txt else ""
+                img_url = CHANNEL_IMAGES.pop(channel_id, "")
+                # Learn revealed Pokemon species & spawn artwork; only record uncaught encounters to Supabase dictionary
+                added_dict, learned_vis = _remember_pokemon(
+                    channel_id,
+                    pokemon_name,
+                    img_url,
+                    record_dictionary=(not is_self),
+                    source="caught_by_other",
+                    details=f"Caught by other user (Lvl {level})",
+                    rarity=rarity,
+                )
+                learned_label = pokemon_name if (added_dict or (not is_self and learned_vis)) else ""
                 print_and_log(f"[{PROJECT_NAME}] [METRICS LOG] Catch result: {pokemon_name} (Lvl {level}, {rarity}) - Status: {status_str.upper()}", "\033[92m" if is_self else "\033[91m")
                 log_to_nexus(pokemon_name, rarity, token, img_url, details=level, bot_source="POKETWO", status=status_str, learned_name=learned_label)
 
                 # Real-Time Pokécoin Balance Update from Catch Message & Embeds
-                full_text = content
-                for embed in msg.get("embeds", []):
-                    full_text += " " + embed.get("title", "") + " " + embed.get("description", "")
-                
-                coin_match = re.search(r'(?:received|earned|\+)\s*([\d,]+)\s*pokécoins?', full_text, re.IGNORECASE)
-                if coin_match and is_self:
+                full_text = _extract_full_embed_text(content, msg.get("embeds", []))
+                earned_coins = parse_earned_pokecoins(full_text)
+                if earned_coins > 0 and is_self:
                     try:
-                        earned_coins = int(coin_match.group(1).replace(',', ''))
-                        cur_cfg = read_config()
-                        old_bal = int(cur_cfg.get("pokecoins_balance", "0") or 0)
-                        new_bal = old_bal + earned_coins
-                        cur_cfg["pokecoins_balance"] = str(new_bal)
-                        from utils import write_config
-                        write_config(cur_cfg)
+                        new_bal = adjust_pokecoins(delta=earned_coins)
                         from web_server import broadcast_balance
-                        broadcast_balance(str(new_bal))
+                        broadcast_balance(str(new_bal), persist=False)
                         print_and_log(f"[{PROJECT_NAME}] [POKECOINS] Earned +{earned_coins} Pokécoins! Total Balance: {new_bal} Pokécoins", "\033[92m")
                     except Exception as coin_err:
                         print(f"Error accumulating pokecoins: {coin_err}")
@@ -500,25 +592,18 @@ def on_message(resp, bot, token):
 
         # Pokecoins Balance Response Listener
         if author_id == POKETWO_ID:
-            full_text = content
-            for embed in msg.get("embeds", []):
-                full_text += " " + embed.get("title", "") + " " + embed.get("description", "")
-            
-            if "pokécoin" in full_text.lower() or "pokecoin" in full_text.lower() or "balance" in full_text.lower():
-                bal_match = re.search(r'(?:have|balance|total)\s*(?::|\s)\s*\*?\*?([\d,]+)\*?\*?\s*pokécoins?', full_text, re.IGNORECASE)
-                if bal_match:
-                    clean_bal = bal_match.group(1).replace(',', '')
-                    if clean_bal.isdigit():
-                        try:
-                            cur_cfg = read_config()
-                            cur_cfg["pokecoins_balance"] = clean_bal
-                            from utils import write_config
-                            write_config(cur_cfg)
-                            from web_server import broadcast_balance
-                            broadcast_balance(clean_bal)
-                            print_and_log(f"[{PROJECT_NAME}] [POKECOINS] Live Balance updated: {clean_bal} Pokécoins", "\033[92m")
-                        except Exception as e:
-                            print(f"Error broadcasting balance: {e}")
+            full_text = _extract_full_embed_text(content, msg.get("embeds", []))
+            low_full = full_text.lower()
+            if "pokécoin" in low_full or "pokecoin" in low_full or "balance" in low_full:
+                clean_bal = parse_balance_pokecoins(full_text)
+                if clean_bal is not None:
+                    try:
+                        new_bal = adjust_pokecoins(absolute=clean_bal)
+                        from web_server import broadcast_balance
+                        broadcast_balance(str(new_bal), persist=False)
+                        print_and_log(f"[{PROJECT_NAME}] [POKECOINS] Live Balance updated: {new_bal} Pokécoins", "\033[92m")
+                    except Exception as e:
+                        print(f"Error broadcasting balance: {e}")
 
         # Wrong Pokemon Guessed
         if author_id == POKETWO_ID and "that is the wrong" in content.lower():
@@ -535,8 +620,7 @@ def on_message(resp, bot, token):
             try:
                 print_and_log(f"[{PROJECT_NAME}] [HINT RECEIVED] Raw message: {content}", "\033[93m")
 
-                with open(POKEMON_TXT_PATH, "r", encoding="utf-8") as f:
-                    all_pokes = [p.strip() for p in f.read().splitlines() if p.strip()]
+                all_pokes = _load_merged_pokemon()
 
                 matches = extract_hint_matches(content, all_pokes)
                 if matches:
@@ -565,37 +649,72 @@ def on_message(resp, bot, token):
             except Exception as e:
                 print_and_log(f"[{PROJECT_NAME}] Hint solver error: {e}", "\033[91m")
 
+        embeds = msg.get("embeds") or []
+        msg_low = str(content or "").lower()
+        has_spawn_embed = False
+        if author_id == POKETWO_ID and embeds:
+            for embed in embeds:
+                if not isinstance(embed, dict):
+                    continue
+                t_low = str(embed.get("title") or "").lower()
+                d_low = str(embed.get("description") or "").lower()
+                u_val = str((embed.get("image") or {}).get("url") or (embed.get("thumbnail") or {}).get("url") or "")
+                if u_val and (
+                    "wild pokémon has appeared" in t_low
+                    or "wild pokemon has appeared" in t_low
+                    or "guess the pokémon" in d_low
+                    or "guess the pokemon" in d_low
+                    or "wild pokémon has appeared" in msg_low
+                    or "wild pokemon has appeared" in msg_low
+                ):
+                    has_spawn_embed = True
+                    break
+
         # Fled Pokemon Tracker & Auto-Learning
         if author_id == POKETWO_ID:
             fled_matches = []
-            if "fled" in content.lower() and "wild" in content.lower():
-                fled_matches.append(content)
-            for embed in msg.get("embeds", []):
-                t = embed.get("title", "")
-                d = embed.get("description", "")
+            if "fled" in msg_low and "wild" in msg_low:
+                fled_matches.append(str(content or ""))
+            for embed in embeds:
+                if not isinstance(embed, dict):
+                    continue
+                t = str(embed.get("title") or "")
+                d = str(embed.get("description") or "")
                 if "fled" in t.lower() and "wild" in t.lower():
                     fled_matches.append(t)
                 if "fled" in d.lower() and "wild" in d.lower():
                     fled_matches.append(d)
-                    
+                for fld in (embed.get("fields") or []):
+                    if isinstance(fld, dict):
+                        val = str(fld.get("value") or "")
+                        if "fled" in val.lower() and "wild" in val.lower():
+                            fled_matches.append(val)
+
             for text_to_check in fled_matches:
                 try:
-                    match = re.search(r"wild\s+([^.\n!]+)\s+fled", text_to_check, re.IGNORECASE)
+                    cleaned_text = re.sub(r'[*_\\]', '', text_to_check)
+                    match = re.search(
+                        r"(?:^|[.!,\n]\s*)(?:a\s+)?wild\s+(?!pok[eé]mon\b)([^\n]+?)\s+fled(?=\s*[.!,\n]|$)",
+                        cleaned_text,
+                        re.IGNORECASE,
+                    )
                     if match:
                         fled_raw = match.group(1).strip()
-                        fled_name = re.sub(r'[*_\\]', '', fled_raw).strip().title()
-                        if fled_name:
+                        fled_name = clean_pokemon_name(fled_raw)
+                        if fled_name.islower():
+                            fled_name = fled_name.title()
+                        if fled_name and fled_name != "Pokemon":
                             print_and_log(f"[{PROJECT_NAME}] [FLED DETECTED] Wild {fled_name} fled!", "\033[93m")
-                            
+                            RECENT_SENT_CATCHES.pop(channel_id, None)
+
                             try:
-                                from web_server import _config_lock
-                                from utils import write_config
-                                with _config_lock:
-                                    c = read_config()
-                                    c["spam_paused_until"] = "0"
-                                    write_config(c)
-                            except Exception: pass
-                            
+                                if has_spawn_embed and state.get("catch_enabled", True) and config.get("image_catch_enabled", "true") != "false":
+                                    write_config({"spam_paused_until": str(time.time() + 25.0)})
+                                else:
+                                    write_config({"spam_paused_until": "0"})
+                            except Exception:
+                                pass
+
                             try:
                                 from web_server import broadcast_engine_state
                                 broadcast_engine_state("missed", fled_name)
@@ -603,9 +722,16 @@ def on_message(resp, bot, token):
                                 pass
 
                             try:
-                                img_url = CHANNEL_IMAGES.get(channel_id, "")
-                                added_txt, learned_vis = _remember_pokemon(channel_id, fled_name, img_url)
-                                learned_label = fled_name if (added_txt or learned_vis) else ""
+                                img_url = CHANNEL_IMAGES.pop(channel_id, "")
+                                added_dict, learned_vis = _remember_pokemon(
+                                    channel_id,
+                                    fled_name,
+                                    img_url,
+                                    record_dictionary=True,
+                                    source="fled",
+                                    details=text_to_check,
+                                )
+                                learned_label = fled_name if (added_dict or learned_vis) else ""
                                 log_to_nexus(fled_name, get_rarity(fled_name), token, img_url, text_to_check, bot_source="POKETWO", status="failed", learned_name=learned_label)
                             except Exception:
                                 pass
@@ -615,16 +741,28 @@ def on_message(resp, bot, token):
 
 
         # AI Image Catching Logic
-        embeds = msg.get("embeds", [])
         if author_id == POKETWO_ID and embeds:
             for embed in embeds:
-                url = embed.get("image", {}).get("url", "") or embed.get("thumbnail", {}).get("url", "")
-                title = embed.get("title", "").lower()
-                desc = embed.get("description", "").lower()
+                if not isinstance(embed, dict):
+                    continue
+                url = str((embed.get("image") or {}).get("url") or (embed.get("thumbnail") or {}).get("url") or "")
+                title = str(embed.get("title") or "").lower()
+                desc = str(embed.get("description") or "").lower()
                 
-                is_spawn_embed = "wild pokémon has appeared" in title or "guess the pokémon" in desc
-                
-                if is_spawn_embed and url:
+                is_spawn_embed = (
+                    "wild pokémon has appeared" in title
+                    or "wild pokemon has appeared" in title
+                    or "guess the pokémon" in desc
+                    or "guess the pokemon" in desc
+                    or "wild pokémon has appeared" in msg_low
+                    or "wild pokemon has appeared" in msg_low
+                )
+
+                if is_spawn_embed:
+                    CHANNEL_IMAGE_BYTES.pop(channel_id, None)
+                    if not url:
+                        CHANNEL_IMAGES.pop(channel_id, None)
+                        continue
                     CHANNEL_IMAGES[channel_id] = url
                     image_catch_active = config.get("image_catch_enabled", "true") != "false"
                     if not state.get("catch_enabled", True) or not image_catch_active:
@@ -637,12 +775,7 @@ def on_message(resp, bot, token):
 
                     # Pause the spawner for 25s so the spawn doesn't get buried
                     try:
-                        from web_server import _config_lock
-                        from utils import write_config
-                        with _config_lock:
-                            c = read_config()
-                            c["spam_paused_until"] = str(time.time() + 25.0)
-                            write_config(c)
+                        write_config({"spam_paused_until": str(time.time() + 25.0)})
                     except Exception:
                         pass
 
@@ -655,7 +788,7 @@ def on_message(resp, bot, token):
                     def _process_spawn(spawn_url, tok, model_name, c_id):
                         try:
                             img_resp = requests.get(spawn_url, timeout=10)
-                            if img_resp.status_code == 200:
+                            if img_resp.status_code == 200 and CHANNEL_IMAGES.get(c_id) == spawn_url:
                                 CHANNEL_IMAGE_BYTES[c_id] = img_resp.content
                         except Exception:
                             pass
@@ -733,12 +866,7 @@ def record_balance_check(now=None):
     """Persists timestamp of last balance command so restarts preserve the fixed 6h cadence."""
     ts = int(now if now is not None else time.time())
     try:
-        from web_server import _config_lock
-        from utils import write_config
-        with _config_lock:
-            cur = read_config()
-            cur["last_balance_check"] = str(ts)
-            write_config(cur)
+        write_config({"last_balance_check": str(ts)})
     except Exception:
         pass
 

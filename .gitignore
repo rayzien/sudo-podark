@@ -8,5 +8,5 @@ config.txt
 models/
 banned_hf_models.txt
 learned_pokemon.json
-  
- 
+.dark_zeus.lock
+.vscode/

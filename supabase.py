@@ -2,6 +2,7 @@
 supabase.py — Optional Supabase Persistence & Crash-Recovery Layer for DARK ZEUS
 All database tables use an isolated `zeus_` prefix so shared Supabase projects remain untouched.
 """
+from datetime import datetime, timezone
 import json
 import os
 import re
@@ -11,7 +12,7 @@ from urllib.parse import urlparse
 from dotenv import load_dotenv
 import requests
 
-from utils import read_config, read_local_config
+from utils import clean_pokemon_name, normalize_hint_token, normalize_pokemon_label, read_config, read_local_config
 
 load_dotenv()
 
@@ -23,6 +24,7 @@ SUPABASE_TABLES = [
     "zeus_visual_memory",
     "zeus_logs",
     "zeus_runtime_state",
+    "zeus_dictionary",
 ]
 
 SCHEMA_SQL = """
@@ -62,15 +64,31 @@ CREATE TABLE IF NOT EXISTS public.zeus_runtime_state (
     checkpoint_json TEXT NOT NULL DEFAULT '{}',
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+CREATE TABLE IF NOT EXISTS public.zeus_dictionary (
+    pokemon_key TEXT PRIMARY KEY,
+    display_name TEXT NOT NULL DEFAULT '',
+    hint_token TEXT NOT NULL DEFAULT '',
+    rarity TEXT NOT NULL DEFAULT 'COMMON',
+    category TEXT NOT NULL DEFAULT 'uncaught',
+    source TEXT NOT NULL DEFAULT 'fled',
+    miss_count INTEGER NOT NULL DEFAULT 1,
+    last_image_url TEXT NOT NULL DEFAULT '',
+    last_dhash TEXT NOT NULL DEFAULT '',
+    details TEXT NOT NULL DEFAULT '',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 ALTER TABLE public.zeus_config ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.zeus_history ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.zeus_visual_memory ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.zeus_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.zeus_runtime_state ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.zeus_dictionary ENABLE ROW LEVEL SECURITY;
 """.strip()
 
 _CONFIG_SKIP_KEYS = {"supabase_url", "supabase_key", "supabase_access_token", "supabase_enabled"}
 _SYNC_LOCK = threading.Lock()
+_DICTIONARY_LOCK = threading.Lock()
+_DICTIONARY_CACHE = {}
 
 
 def extract_project_ref(supabase_url):
@@ -82,7 +100,7 @@ def extract_project_ref(supabase_url):
 
 
 def ensure_zeus_schema(access_token, project_ref=None, supabase_url=""):
-    """Creates all 5 isolated `zeus_*` tables via Supabase Management API SQL."""
+    """Creates all 6 isolated `zeus_*` tables via Supabase Management API SQL."""
     ref = project_ref or extract_project_ref(supabase_url)
     if not access_token or not ref:
         return False, "Missing access token or project ref"
@@ -200,11 +218,12 @@ class SupabaseStore:
                 timeout=10,
             )
             if r.status_code == 200:
+                from utils import clean_pokemon_name
                 out = []
                 for row in r.json():
                     item = {
                         "time": row.get("event_time", ""),
-                        "name": row.get("pokemon_name", "Pokemon"),
+                        "name": clean_pokemon_name(row.get("pokemon_name", "Pokemon")),
                         "rarity": row.get("rarity", "COMMON"),
                         "image_url": row.get("image_url", ""),
                         "details": row.get("details", ""),
@@ -212,7 +231,7 @@ class SupabaseStore:
                         "status": row.get("status", "success"),
                     }
                     if row.get("learned_name"):
-                        item["learned_name"] = row["learned_name"]
+                        item["learned_name"] = clean_pokemon_name(row["learned_name"])
                     out.append(item)
                 return out
         except Exception:
@@ -406,22 +425,207 @@ class SupabaseStore:
             pass
         return {}
 
+    # ── Advanced Pokemon Dictionary (`zeus_dictionary`) ──────────────────────
+
+    def pull_dictionary(self, limit=2000):
+        if not self.is_configured():
+            return []
+        try:
+            r = requests.get(
+                f"{self._rest('zeus_dictionary')}?select=pokemon_key,display_name,hint_token,rarity,category,source,miss_count,last_image_url,last_dhash,details&order=updated_at.desc&limit={int(limit)}",
+                headers=self._headers(),
+                timeout=10,
+            )
+            if r.status_code == 200:
+                rows = r.json()
+                if isinstance(rows, list):
+                    return [row for row in rows if isinstance(row, dict) and row.get("pokemon_key")]
+        except Exception:
+            pass
+        return []
+
+    def upsert_dictionary_entry(self, entry):
+        if not self.is_configured() or not isinstance(entry, dict):
+            return False
+        pokemon_key = str(entry.get("pokemon_key", "")).strip()
+        if not pokemon_key:
+            return False
+        try:
+            miss_count = int(entry.get("miss_count", 1) or 1)
+        except (ValueError, TypeError):
+            miss_count = 1
+        payload = {
+            "pokemon_key": pokemon_key,
+            "display_name": str(entry.get("display_name", "")),
+            "hint_token": str(entry.get("hint_token", "")),
+            "rarity": str(entry.get("rarity", "COMMON")),
+            "category": str(entry.get("category", "uncaught")),
+            "source": str(entry.get("source", "fled")),
+            "miss_count": miss_count,
+            "last_image_url": str(entry.get("last_image_url", "")),
+            "last_dhash": str(entry.get("last_dhash", "")),
+            "details": str(entry.get("details", ""))[:500],
+            "updated_at": str(entry.get("updated_at") or datetime.now(timezone.utc).isoformat()),
+        }
+        try:
+            r = requests.post(
+                self._rest("zeus_dictionary"),
+                headers=self._headers(prefer="resolution=merge-duplicates,return=minimal"),
+                json=payload,
+                timeout=8,
+            )
+            return r.status_code in (200, 201, 204)
+        except Exception:
+            return False
+
+
+def clear_dictionary_cache():
+    """Clears the in-memory advanced dictionary cache."""
+    with _DICTIONARY_LOCK:
+        _DICTIONARY_CACHE.clear()
+
+
+def seed_dictionary_cache(entries):
+    """Populates the in-memory advanced dictionary cache from pulled rows."""
+    if not isinstance(entries, (list, tuple)):
+        return
+    with _DICTIONARY_LOCK:
+        for row in entries:
+            if not isinstance(row, dict):
+                continue
+            key = str(row.get("pokemon_key", "")).strip().lower()
+            if not key or key == "pokemon":
+                continue
+            _DICTIONARY_CACHE[key] = dict(row)
+
+
+def get_cached_dictionary_entries():
+    """Returns a snapshot list of cached advanced dictionary entries."""
+    with _DICTIONARY_LOCK:
+        return [dict(v) for v in _DICTIONARY_CACHE.values()]
+
+
+def get_cached_dictionary_names():
+    """Returns unique display names stored in the cached Supabase dictionary."""
+    names = []
+    seen = set()
+    with _DICTIONARY_LOCK:
+        for row in _DICTIONARY_CACHE.values():
+            name = str(row.get("display_name") or row.get("pokemon_key") or "").strip()
+            low = name.lower()
+            if name and low != "pokemon" and low not in seen:
+                seen.add(low)
+                names.append(name)
+    return names
+
+
+def _classify_dictionary_category(pokemon_key, hint_token, basic_hint_tokens=None):
+    """Categorizes an uncaught encounter relative to the read-only basic pokemon.txt list."""
+    if basic_hint_tokens and hint_token in basic_hint_tokens:
+        return "basic_missed"
+    low = pokemon_key.lower()
+    if any(reg in low for reg in ("alolan", "galarian", "hisuian", "paldean")):
+        return "regional"
+    if "-mega" in low or low.startswith("mega ") or " mega" in low:
+        return "mega"
+    return "new_encounter"
+
+
+def record_uncaught_pokemon(
+    name,
+    rarity="COMMON",
+    source="fled",
+    img_url="",
+    dhash="",
+    details="",
+    basic_hint_tokens=None,
+):
+    """
+    Records an uncaught/skipped/fled Pokemon encounter in the in-memory cache and Supabase `zeus_dictionary`.
+    Returns (is_new_species_entry, entry_dict_or_none).
+    """
+    display_name = clean_pokemon_name(name)
+    pokemon_key = normalize_pokemon_label(display_name)
+    if not pokemon_key or pokemon_key == "pokemon":
+        return False, None
+
+    hint_token = normalize_hint_token(display_name)
+    category = _classify_dictionary_category(pokemon_key, hint_token, basic_hint_tokens=basic_hint_tokens)
+    clean_url = str(img_url or "").strip()
+    clean_hash = str(dhash or "").strip()
+    clean_details = str(details or "").strip()[:500]
+
+    with _DICTIONARY_LOCK:
+        existing = _DICTIONARY_CACHE.get(pokemon_key)
+        is_new_species = existing is None and category != "basic_missed"
+        prev_count = int(existing.get("miss_count", 0) or 0) if existing else 0
+        entry = {
+            "pokemon_key": pokemon_key,
+            "display_name": display_name,
+            "hint_token": hint_token,
+            "rarity": str(rarity or "COMMON").upper(),
+            "category": category,
+            "source": str(source or "fled"),
+            "miss_count": prev_count + 1,
+            "last_image_url": clean_url or (existing.get("last_image_url", "") if existing else ""),
+            "last_dhash": clean_hash or (existing.get("last_dhash", "") if existing else ""),
+            "details": clean_details or (existing.get("details", "") if existing else ""),
+        }
+        _DICTIONARY_CACHE[pokemon_key] = entry
+
+    persisted = False
+    try:
+        store = get_supabase_store()
+        if store.is_configured():
+            persisted = True
+            run_async_sync(store.upsert_dictionary_entry, dict(entry))
+    except Exception:
+        persisted = False
+
+    out_entry = dict(entry)
+    out_entry["persisted"] = persisted
+    return is_new_species, out_entry
+
 
 def get_supabase_store():
     """Returns a configured SupabaseStore instance from current env/config."""
     return SupabaseStore()
 
 
-def run_async_sync(fn, *args, **kwargs):
-    """Fires a non-blocking Supabase sync operation cleanly on a daemon thread."""
-    def _runner():
-        try:
-            with _SYNC_LOCK:
-                fn(*args, **kwargs)
-        except Exception:
-            pass
+_SYNC_QUEUE = None
+_SYNC_WORKER_STARTED = False
+_REAL_THREAD = threading.Thread
 
-    threading.Thread(target=_runner, daemon=True).start()
+
+def _ensure_sync_worker():
+    global _SYNC_QUEUE, _SYNC_WORKER_STARTED
+    if _SYNC_WORKER_STARTED:
+        return
+    with _SYNC_LOCK:
+        if _SYNC_WORKER_STARTED:
+            return
+        import queue
+        _SYNC_QUEUE = queue.SimpleQueue()
+
+        def _worker():
+            while True:
+                task = _SYNC_QUEUE.get()
+                if task is None:
+                    continue
+                fn, args, kwargs = task
+                try:
+                    fn(*args, **kwargs)
+                except Exception:
+                    pass
+
+        _REAL_THREAD(target=_worker, daemon=True).start()
+        _SYNC_WORKER_STARTED = True
+
+
+def run_async_sync(fn, *args, **kwargs):
+    """Queues Supabase sync operations sequentially in FIFO order to prevent out-of-order overwrites."""
+    _ensure_sync_worker()
+    _SYNC_QUEUE.put((fn, args, kwargs))
 
 
 def sync_startup_state():
@@ -484,7 +688,15 @@ def sync_startup_state():
     except Exception:
         pass
 
-    # 3. Restore or seed catch history & runtime logs
+    # 3. Restore advanced uncaught Pokemon dictionary (`zeus_dictionary`)
+    try:
+        remote_dict = store.pull_dictionary(limit=2000)
+        if isinstance(remote_dict, list) and remote_dict:
+            seed_dictionary_cache(remote_dict)
+    except Exception:
+        pass
+
+    # 4. Restore or seed catch history & runtime logs
     try:
         import web_server
         remote_hist = store.pull_history(limit=1000)

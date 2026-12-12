@@ -7,7 +7,7 @@ import asyncio
 import threading
 import webbrowser
 from aiohttp import web
-from utils import read_config
+from utils import read_config, _CONFIG_RW_LOCK, clean_pokemon_name
 
 # SIGNATURE: DEPLOYED_BY_RAYZIEN_SECURE_HASH_8F3B92
 
@@ -17,7 +17,7 @@ INDEX_FILE = os.path.join(BASE_DIR, "pages", "index.html")
 WS_CLIENTS = set()
 LOGS = []
 HISTORY_FILE = os.path.join(BASE_DIR, "history.json")
-_config_lock = threading.Lock()
+_config_lock = _CONFIG_RW_LOCK
 CURRENT_ENGINE_STATE = {"state": "reset", "image_url": "", "ts": 0.0}
 ACTIVE_PORT = int(os.environ.get("PORT", 8080))
 PUBLIC_DASHBOARD_URL = ""
@@ -99,14 +99,21 @@ def load_history():
                 content = f.read().strip()
                 if not content:
                     return []
-                if content.startswith("["):
-                    return json.loads(content)
-                for line in content.splitlines():
-                    line_str = line.strip()
-                    if line_str:
-                        try:
-                            entries.append(json.loads(line_str))
-                        except Exception: pass
+                raw_list = json.loads(content) if content.startswith("[") else []
+                if not content.startswith("["):
+                    for line in content.splitlines():
+                        line_str = line.strip()
+                        if line_str:
+                            try:
+                                raw_list.append(json.loads(line_str))
+                            except Exception:
+                                pass
+                for item in raw_list:
+                    if isinstance(item, dict):
+                        item["name"] = clean_pokemon_name(item.get("name", "Pokemon"))
+                        if item.get("learned_name"):
+                            item["learned_name"] = clean_pokemon_name(item["learned_name"])
+                        entries.append(item)
             return entries
         except Exception as e:
             print(f"[HISTORY] Error loading history: {e}")
@@ -223,9 +230,11 @@ def install_terminal_sync():
 def add_log_structured(name, rarity, image_url="", details="", bot_source="POKETWO", status="success", learned_name=""):
     """Log a structured Pokétwo catch event and broadcast to clients."""
     t_str = get_sf_time_str()
+    cleaned_name = clean_pokemon_name(name)
+    cleaned_learned = clean_pokemon_name(learned_name) if learned_name else ""
     log_entry = {
         "time": t_str,
-        "name": name,
+        "name": cleaned_name,
         "rarity": rarity,
         "image_url": image_url,
         "details": details,
@@ -233,7 +242,7 @@ def add_log_structured(name, rarity, image_url="", details="", bot_source="POKET
         "status": status
     }
     if learned_name:
-        log_entry["learned_name"] = learned_name
+        log_entry["learned_name"] = cleaned_learned
     STRUCTURED_LOGS.insert(0, log_entry) # Put new ones at the top
     if len(STRUCTURED_LOGS) > 1000:
         STRUCTURED_LOGS.pop()
@@ -256,15 +265,17 @@ def broadcast_engine_state(state, image_url=""):
     _sync_supabase("save_runtime_state", "default", state, image_url or "", CURRENT_ENGINE_STATE)
     _broadcast(json.dumps({"type": "engine_state", "data": state, "image_url": image_url}))
 
-def broadcast_balance(coins):
-    """Broadcast Pokecoins balance to UI and save to config."""
-    try:
-        with _config_lock:
-            config = read_config()
-            config["pokecoins_balance"] = str(coins)
-            write_config(config)
-    except: pass
-    _broadcast(json.dumps({"type": "balance_update", "data": str(coins)}))
+def broadcast_balance(coins, persist=True):
+    """Broadcast Pokecoins balance to UI and optionally save to config atomically."""
+    clean_val = str(coins)
+    if persist:
+        try:
+            from utils import write_config as _u_write
+            with _config_lock:
+                _u_write({"pokecoins_balance": clean_val})
+        except Exception:
+            pass
+    _broadcast(json.dumps({"type": "balance_update", "data": clean_val}))
 
 def _broadcast(message):
     global _loop
@@ -341,10 +352,14 @@ async def ws_handler(request):
         await ws.send_json({"type": "logs", "data": LOGS[-200:]})
         await ws.send_json({"type": "structured_logs", "data": STRUCTURED_LOGS})
         await ws.send_json({"type": "balance_update", "data": config.get("pokecoins_balance", "0")})
-        if CURRENT_ENGINE_STATE.get("state") not in ("reset", "") and time.time() - CURRENT_ENGINE_STATE.get("ts", 0.0) < 20.0:
+        state_age = time.time() - CURRENT_ENGINE_STATE.get("ts", 0.0)
+        cur_state = CURRENT_ENGINE_STATE.get("state")
+        if cur_state in ("detected", "identified", "catch_sent") and state_age >= 12.0:
+            CURRENT_ENGINE_STATE.update({"state": "reset", "image_url": "", "ts": 0.0})
+        elif cur_state not in ("reset", "") and state_age < 15.0:
             await ws.send_json({
                 "type": "engine_state",
-                "data": CURRENT_ENGINE_STATE["state"],
+                "data": cur_state,
                 "image_url": CURRENT_ENGINE_STATE.get("image_url", ""),
             })
 
@@ -355,11 +370,11 @@ async def ws_handler(request):
                     msg_type = data.get("type")
 
                     if msg_type == "update_config":
+                        delta = data.get("data", {})
                         with _config_lock:
+                            write_config(delta)
                             config = read_config()
-                            config.update(data.get("data", {}))
-                            write_config(config)
-                        add_log(f"Config updated: {list(data.get('data', {}).keys())}")
+                        add_log(f"Config updated: {list(delta.keys())}")
                         # Broadcast to OTHER clients only (skip sender to prevent echo loop)
                         payload = json.dumps({"type": "config", "data": config})
                         for other_ws in WS_CLIENTS.copy():
@@ -419,9 +434,8 @@ async def handle_post_config(request):
     try:
         data = await request.json()
         with _config_lock:
+            write_config(data)
             config = read_config()
-            config.update(data)
-            write_config(config)
         return web.json_response({"status": "success", "config": config})
     except Exception as e:
         return web.json_response({"error": str(e)}, status=500)
@@ -576,6 +590,8 @@ async def cors_middleware(request, handler):
     
     response = await handler(request)
     response.headers['Access-Control-Allow-Origin'] = '*'
+    if request.path == '/' or request.path.endswith(('.html', '.js', '.css')):
+        response.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
     return response
 
 # ── Start Everything (Single Port) ───────────────────────────────────────────

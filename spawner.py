@@ -87,12 +87,8 @@ def run_spammer(bot, token):
             if spam_enabled and target_channels:
                 if max_count > 0 and sent_count >= max_count:
                     try:
-                        from web_server import _config_lock
                         from utils import write_config
-                        with _config_lock:
-                            cur_cfg = read_config()
-                            cur_cfg["spam_enabled"] = "false"
-                            write_config(cur_cfg)
+                        write_config({"spam_enabled": "false"})
                         add_log(f"[{PROJECT_NAME}] [SPAWNER] Reached target count ({max_count}); paused.")
                     except Exception:
                         pass
@@ -111,12 +107,8 @@ def run_spammer(bot, token):
                         sent_count += 1
 
                         try:
-                            from web_server import _config_lock
                             from utils import write_config
-                            with _config_lock:
-                                cur_cfg = read_config()
-                                cur_cfg["spam_sent_count"] = str(sent_count)
-                                write_config(cur_cfg)
+                            write_config({"spam_sent_count": str(sent_count)})
                         except Exception:
                             pass
 

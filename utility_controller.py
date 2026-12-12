@@ -124,7 +124,7 @@ def on_message(resp, bot, token):
         author_name = author.get("username", "Unknown")
         channel_id = msg.get("channel_id")
         guild_id = msg.get("guild_id")
-        content = msg.get("content", "").strip()
+        content = (msg.get("content") or "").strip()
 
         bot_user_id = ""
         try:
@@ -156,7 +156,7 @@ def on_message(resp, bot, token):
                 print(f"[{PROJECT_NAME}] AFK responder error: {afk_err}")
 
         state = get_node_state(token)
-        prefix = state.get("prefix", ".")
+        prefix = (state.get("prefix") or ".").strip() or "."
 
         if not content.startswith(prefix):
             return

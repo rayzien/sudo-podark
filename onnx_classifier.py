@@ -2,8 +2,9 @@ import glob
 import io
 import json
 import os
-import unicodedata
 from PIL import Image
+
+from utils import normalize_pokemon_label
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 MODELS_DIR = os.path.join(BASE_DIR, "models")
@@ -97,14 +98,7 @@ def ensure_onnx_model(repo_id=None, target_dir=None):
     return onnx_ok
 
 
-def normalize_pokemon_label(label):
-    """Normalizes model label text into a Poketwo-friendly species name."""
-    if not label:
-        return ""
-    text = str(label).strip()
-    text = text.replace("♀", "-f").replace("♂", "-m")
-    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
-    return " ".join(text.lower().split())
+# normalize_pokemon_label re-exported from utils above
 
 
 def _find_model_sidecar(model_path, filename):

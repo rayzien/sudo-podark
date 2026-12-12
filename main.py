@@ -535,6 +535,34 @@ def main_worker():
         sys.exit(0)
 
 
+_INSTANCE_LOCK_FH = None
+
+
+def _acquire_supervisor_lock():
+    """Prevents multiple duplicate DARK ZEUS supervisor trees from fighting over Discord/Pokécoins."""
+    global _INSTANCE_LOCK_FH
+    lock_path = os.path.join(BASE_DIR, ".dark_zeus.lock")
+    try:
+        fh = open(lock_path, "a+", encoding="utf-8")
+        if os.name == "nt":
+            import msvcrt
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fh.seek(0)
+        fh.truncate()
+        fh.write(str(os.getpid()))
+        fh.flush()
+        _INSTANCE_LOCK_FH = fh
+        return True
+    except OSError:
+        return False
+    except Exception:
+        return True
+
+
 if __name__ == "__main__":
     os.chdir(BASE_DIR)
     if "--setup" in sys.argv:
@@ -548,4 +576,7 @@ if __name__ == "__main__":
     else:
         if should_bootstrap_venv():
             bootstrap_and_reexec()
+        if not _acquire_supervisor_lock():
+            print(f"[{PROJECT_NAME}] Another supervisor instance is already running. Exiting duplicate launcher cleanly.")
+            sys.exit(0)
         run_supervisor()

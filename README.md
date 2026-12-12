@@ -64,8 +64,10 @@
 | <img src="assets/demo/demo_discord_catch_flittle.png" alt="Live Catch Flittle" width="100%"> | <img src="assets/demo/demo_live_hud_flittle.png" alt="Live HUD Flittle" width="100%"> |
 | **Spawner & Level-Up Progress** | **Watchdog + Local PyTorch Console** |
 | <img src="assets/demo/demo_discord_levelup.png" alt="Discord Spawner Level Up" width="100%"> | <img src="assets/demo/demo_terminal_watchdog_pytorch.png" alt="Watchdog and PyTorch Terminal" width="100%"> |
-| **Engine Overview (64 Caught)** | **Discord Channel Commands & Server Picker** |
-| <img src="assets/demo/demo_home_engine.png" alt="Engine Demo Overview" width="100%"> | <img src="assets/demo/demo_profiles_redacted.png" alt="Profiles Server Picker Demo" width="100%"> |
+| **Engine Overview (64 Caught)** | **Live Browser Catch Notification (Luxray)** |
+| <img src="assets/demo/demo_home_engine.png" alt="Engine Demo Overview" width="100%"> | <img src="assets/demo/demo_live_notification_luxray.png" alt="Live Catch Notification Luxray" width="100%"> |
+| **Discord Channel Commands & Server Picker** | **Web UI Navigation & Control** |
+| <img src="assets/demo/demo_profiles_redacted.png" alt="Profiles Server Picker Demo" width="100%"> | <img src="assets/dashboard_home.png" alt="Dark Zeus Dashboard Control" width="100%"> |
 
 </div>
 

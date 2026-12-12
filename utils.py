@@ -1,8 +1,10 @@
 import itertools
 import os
 import random
+import re
 import threading
 import time
+import unicodedata
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -12,9 +14,11 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 _NONCE_COUNTER = itertools.count()
 _NONCE_LOCK = threading.Lock()
+_CONFIG_RW_LOCK = threading.RLock()
 _SUPABASE_ENV_ONLY_KEYS = {"supabase_url", "supabase_key", "supabase_access_token", "supabase_enabled"}
 _REMOTE_CFG_CACHE = {"data": None, "ts": 0.0}
 _REMOTE_CFG_LOCK = threading.Lock()
+_RECENT_LOCAL_WRITES = {}
 
 
 def generate_discord_nonce(*_args, **_kwargs):
@@ -94,23 +98,31 @@ def invalidate_remote_config_cache():
 
 def read_config():
     """Reads configuration from Supabase zeus_config when .env enables Supabase; otherwise reads config.txt."""
-    if _is_supabase_env_active():
-        now = time.time()
-        with _REMOTE_CFG_LOCK:
-            if _REMOTE_CFG_CACHE["data"] is not None and (now - _REMOTE_CFG_CACHE["ts"]) < 3.0:
-                return dict(_REMOTE_CFG_CACHE["data"])
-        try:
-            import supabase
-            store = supabase.get_supabase_store()
-            if store.is_configured():
-                remote = store.pull_config()
-                if remote:
-                    clean = {k: v for k, v in remote.items() if k and k not in _SUPABASE_ENV_ONLY_KEYS}
-                    set_cached_remote_config(clean)
-                    return dict(clean)
-        except Exception:
-            pass
-    return read_local_config()
+    with _CONFIG_RW_LOCK:
+        if _is_supabase_env_active():
+            now = time.time()
+            with _REMOTE_CFG_LOCK:
+                if _REMOTE_CFG_CACHE["data"] is not None and (now - _REMOTE_CFG_CACHE["ts"]) < 3.0:
+                    return dict(_REMOTE_CFG_CACHE["data"])
+            try:
+                import supabase
+                store = supabase.get_supabase_store()
+                if store.is_configured():
+                    remote = store.pull_config()
+                    if remote:
+                        now_r = time.time()
+                        clean = {k: v for k, v in remote.items() if k and k not in _SUPABASE_ENV_ONLY_KEYS}
+                        with _REMOTE_CFG_LOCK:
+                            for lk, (lv, lts) in list(_RECENT_LOCAL_WRITES.items()):
+                                if now_r - lts < 8.0:
+                                    clean[lk] = lv
+                                else:
+                                    _RECENT_LOCAL_WRITES.pop(lk, None)
+                        set_cached_remote_config(clean)
+                        return dict(clean)
+            except Exception:
+                pass
+        return read_local_config()
 
 def mask_secret(value):
     """Returns a redacted preview of a token or secret for safe display."""
@@ -122,38 +134,117 @@ def mask_secret(value):
     return f"{val[:6]}...{val[-4:]}"
 
 
+def clean_pokemon_name(raw_name):
+    """Strips Discord custom emoji tokens (<123>, <:unknown:123>), IVs, and gender/shiny glyphs cleanly."""
+    name = str(raw_name or "").strip()
+    if not name:
+        return "Pokemon"
+    # Normalize Nidoran gender symbols into Pokédex/Showdown suffixes before stripping general glyphs
+    name = re.sub(r'\bnidoran\s*(?:\u2640\ufe0f?|:female:|<a?:female[^:>]*:\d+>)', 'Nidoran-F', name, flags=re.IGNORECASE)
+    name = re.sub(r'\bnidoran\s*(?:\u2642\ufe0f?|:male:|<a?:male[^:>]*:\d+>)', 'Nidoran-M', name, flags=re.IGNORECASE)
+    # Remove Discord custom emojis (<:name:id>, <a:name:id>, <:unknown:id>, <123456789>)
+    name = re.sub(r'<a?:[^:>]*:\d+>|<\d+>', '', name)
+    name = re.sub(r':(?:female|male|shiny|unknown):', '', name, flags=re.IGNORECASE)
+    # Remove IV percentage suffixes like (54.30%)
+    name = re.sub(r'\(\s*[\d.,]+\s*%\s*\)', '', name)
+    # Remove gender/shiny/variation selector symbols
+    name = re.sub(r'[\u2640\u2642\u2728\ufe0f\u200d]+', '', name)
+    name = re.sub(r'\s+', ' ', name).strip(' .!,-')
+    return name or "Pokemon"
+
+
+def normalize_pokemon_label(label):
+    """Normalizes model label text into a Poketwo-friendly species name."""
+    if not label:
+        return ""
+    text = str(label).strip()
+    text = text.replace("♀", "-f").replace("♂", "-m")
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+    return " ".join(text.lower().split())
+
+
+def normalize_hint_token(text):
+    """Normalizes spaces, dots, colons, and hyphens into '-' while keeping '_' wildcards intact."""
+    raw = unicodedata.normalize("NFKD", str(text or "")).encode("ascii", "ignore").decode("ascii").lower()
+    raw = raw.replace("\\_", "_").strip()
+    raw = re.sub(r"['’]+", "", raw)
+    raw = re.sub(r"[.\s:-]+", "-", raw)
+    return raw.strip("-")
+
+
 def write_config(config_dict):
-    """Saves configuration to Supabase zeus_config (.env mode) or config.txt (local fallback). Never writes Supabase creds into config.txt."""
+    """Atomically merges updates into Supabase zeus_config (.env mode) or config.txt without clobbering unrelated keys."""
     config_path = os.path.join(BASE_DIR, "config.txt")
     updates = {k: str(v) for k, v in (config_dict or {}).items() if k and k not in _SUPABASE_ENV_ONLY_KEYS}
-    current = {k: str(v) for k, v in read_config().items() if k and k not in _SUPABASE_ENV_ONLY_KEYS}
-    current.update(updates)
+    if not updates:
+        return read_config()
 
-    if _is_supabase_env_active():
-        set_cached_remote_config(current)
-        try:
-            import supabase
-            store = supabase.get_supabase_store()
-            if store.is_configured():
-                supabase.run_async_sync(lambda: store.push_config(dict(current)))
-        except Exception as e:
-            print(f"[{PROJECT_NAME}] Supabase config sync error: {e}")
-        # Keep existing config.txt synchronized only if user already has one locally; do not require/create it
-        if os.path.exists(config_path):
+    with _CONFIG_RW_LOCK:
+        # Read latest base snapshot under the lock so partial updates never overwrite concurrent keys
+        if _is_supabase_env_active():
+            with _REMOTE_CFG_LOCK:
+                cached = dict(_REMOTE_CFG_CACHE["data"]) if _REMOTE_CFG_CACHE["data"] is not None else None
+            current = cached if cached is not None else read_config()
+            current = {k: str(v) for k, v in current.items() if k and k not in _SUPABASE_ENV_ONLY_KEYS}
+            current.update(updates)
+            now_w = time.time()
+            with _REMOTE_CFG_LOCK:
+                for uk, uv in updates.items():
+                    _RECENT_LOCAL_WRITES[uk] = (uv, now_w)
+            set_cached_remote_config(current)
             try:
-                with open(config_path, "w", encoding="utf-8") as f:
-                    for k, v in current.items():
-                        f.write(f"{k}={v}\n")
+                import supabase
+                store = supabase.get_supabase_store()
+                if store.is_configured():
+                    # Push ONLY changed keys through FIFO queue so spawner updates never clobber balance
+                    delta_push = dict(updates)
+                    supabase.run_async_sync(lambda d=delta_push: store.push_config(d))
+            except Exception as e:
+                print(f"[{PROJECT_NAME}] Supabase config sync error: {e}")
+            if os.path.exists(config_path):
+                try:
+                    with open(config_path, "w", encoding="utf-8") as f:
+                        for k, v in current.items():
+                            f.write(f"{k}={v}\n")
+                except Exception:
+                    pass
+            return dict(current)
+
+        current = {k: str(v) for k, v in read_local_config(config_path).items() if k and k not in _SUPABASE_ENV_ONLY_KEYS}
+        current.update(updates)
+        try:
+            with open(config_path, "w", encoding="utf-8") as f:
+                for k, v in current.items():
+                    f.write(f"{k}={v}\n")
+        except Exception as e:
+            print(f"[{PROJECT_NAME}] Config write error: {e}")
+        return dict(current)
+
+
+def adjust_pokecoins(delta=0, absolute=None):
+    """Atomically increments or sets pokecoins_balance under _CONFIG_RW_LOCK, safe against spawner writes."""
+    with _CONFIG_RW_LOCK:
+        invalidate_remote_config_cache()
+        cfg = read_config()
+        if absolute is not None:
+            new_bal = max(0, int(str(absolute).replace(",", "").strip() or 0))
+        else:
+            try:
+                old_bal = int(str(cfg.get("pokecoins_balance", "0") or "0").replace(",", "").strip() or 0)
+            except (ValueError, TypeError):
+                old_bal = 0
+            new_bal = max(0, old_bal + int(delta))
+        write_config({"pokecoins_balance": str(new_bal)})
+        # Push balance change synchronously when Supabase is configured so concurrent readers stay current
+        if _is_supabase_env_active():
+            try:
+                import supabase
+                store = supabase.get_supabase_store()
+                if store.is_configured():
+                    store.push_config({"pokecoins_balance": str(new_bal)})
             except Exception:
                 pass
-        return
-
-    try:
-        with open(config_path, "w", encoding="utf-8") as f:
-            for k, v in current.items():
-                f.write(f"{k}={v}\n")
-    except Exception as e:
-        print(f"[{PROJECT_NAME}] Config write error: {e}")
+        return new_bal
 
 self_info_cache = {}
 
@@ -197,13 +288,17 @@ def is_authorized(user_id, token=None, bot_user_id=None):
     self_id = str(bot_user_id or "") or (get_self_id(token) if token else "")
     user_id = str(user_id)
 
-    if listener_id == "self":
+    if listener_id.lower() == "self":
         return bool(self_id) and user_id == self_id
     elif listener_id == "":
         return False
     else:
-        allowed = [i.strip() for i in listener_id.split(",") if i.strip()]
-        if "self" in allowed and self_id:
+        allowed = [
+            i.strip().replace("<@", "").replace("!", "").replace(">", "").strip()
+            for i in listener_id.split(",")
+            if i.strip()
+        ]
+        if any(i.lower() == "self" for i in allowed) and self_id:
             allowed.append(self_id)
         return user_id in allowed
 

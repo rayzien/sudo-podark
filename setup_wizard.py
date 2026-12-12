@@ -51,11 +51,25 @@ CREATE TABLE IF NOT EXISTS public.zeus_runtime_state (
     checkpoint_json TEXT NOT NULL DEFAULT '{}',
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+CREATE TABLE IF NOT EXISTS public.zeus_dictionary (
+    pokemon_key TEXT PRIMARY KEY,
+    display_name TEXT NOT NULL DEFAULT '',
+    hint_token TEXT NOT NULL DEFAULT '',
+    rarity TEXT NOT NULL DEFAULT 'COMMON',
+    category TEXT NOT NULL DEFAULT 'uncaught',
+    source TEXT NOT NULL DEFAULT 'fled',
+    miss_count INTEGER NOT NULL DEFAULT 1,
+    last_image_url TEXT NOT NULL DEFAULT '',
+    last_dhash TEXT NOT NULL DEFAULT '',
+    details TEXT NOT NULL DEFAULT '',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 ALTER TABLE public.zeus_config ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.zeus_history ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.zeus_visual_memory ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.zeus_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.zeus_runtime_state ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.zeus_dictionary ENABLE ROW LEVEL SECURITY;
 """.strip()
 
 

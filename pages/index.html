@@ -9,7 +9,9 @@
     <link rel="icon" type="image/png" href="/assets/favicon.png">
     <link rel="stylesheet" href="/common/style.css">
     <style>
-        body { overflow: hidden; } /* Disable scroll on homepage */
+        @media (min-width: 1025px) {
+            body { overflow: hidden; } /* Disable scroll on desktop homepage while keeping mobile scrollable */
+        }
     </style>
 </head>
 <body>
@@ -57,12 +59,18 @@
                 <p class="hero-eyebrow">◈ Dashboard — Overview</p>
                 <h1 class="hero-h1" style="margin-bottom:0;">POKÉDEX<br><em>ENGINE</em></h1>
             </div>
-            <div id="hero-img-container" style="width:384px; height:384px; position:absolute; right:10%; top:50%; transform:translateY(-50%); display:flex; flex-direction:column; justify-content:center; align-items:center; overflow:visible; transition:all 0.5s; pointer-events:none; z-index: 20;">
-                <div id="hero-pokemon-bg" style="position:absolute; width:280px; height:280px; border-radius:50%; background:radial-gradient(circle, rgba(0,243,255,0.25) 0%, rgba(138,43,226,0.15) 50%, rgba(0,0,0,0) 75%); border:1px solid rgba(0,243,255,0.3); filter:drop-shadow(0 0 25px rgba(0,243,255,0.4)); z-index:-1; transition:all 0.5s;"></div>
-                <img id="hero-detected-img" src="" style="max-width:85%; max-height:85%; object-fit:contain; display:none; transition: filter 0.5s;">
-                <div id="hero-detected-name" style="font-family:'Bebas Neue'; font-size:32px; color:var(--c1); text-shadow:0 0 20px rgba(0,0,0,0.8); margin-top:10px; text-transform:uppercase; letter-spacing:2px; display:none;"></div>
-                <div id="hero-rare-caught-container" style="margin-top:5px; font-family:'Space Grotesk'; font-size:13px; color:#ffd700; font-weight:700; background:rgba(0,0,0,0.6); padding:4px 12px; border-radius:20px; border:1px solid #ffd700; display:none;">
-                    ★ RARE CAUGHT: <span id="hero-rare-count">0</span>
+            <div id="hero-img-container" class="hero-stage">
+                <div id="hero-pokemon-bg" class="hero-backdrop-wrap">
+                    <img src="/assets/hero_backdrop.png" alt="" class="hero-backdrop-img" aria-hidden="true">
+                </div>
+                <div id="hero-detecting-hud" class="hero-detecting-hud" aria-hidden="true">
+                    <div class="detect-scan-bars"><span></span><span></span><span></span><span></span><span></span></div>
+                    <div class="detect-radar-label">ATTEMPTING CATCH<span class="detect-dots">...</span></div>
+                </div>
+                <img id="hero-detected-img" src="" alt="" style="display:none;">
+                <div id="hero-detected-name" style="display:none;"></div>
+                <div id="hero-rare-caught-container" style="margin-top:6px; font-family:'Space Grotesk'; font-size:13px; color:#ffd700; font-weight:700; background:rgba(0,0,0,0.65); padding:4px 12px; border-radius:20px; border:1px solid #ffd700; display:none; position:relative; z-index:4;">
+                    RARE CAUGHT: <span id="hero-rare-count">0</span>
                 </div>
             </div>
         </div>
@@ -71,7 +79,7 @@
             <!-- Detection Stepper -->
             <div class="card">
                 <div class="card-num">SYS</div>
-                <div class="card-icon">◈</div>
+                <div class="card-icon"><img src="/assets/icons/sys_check.png" alt="SYS" class="card-custom-icon card-icon-sys"></div>
                 <h3>HP Stepper / Real-Time Gate</h3>
                 
                 <div class="flow-container">
@@ -80,9 +88,9 @@
                             <div class="hp-bar-inner" id="flow-bar"></div>
                         </div>
                         <div class="hp-stepper-nodes">
-                            <div class="flow-node-wrapper" id="flow-node-1" title="Detected"><span class="flow-node-core"></span></div>
-                            <div class="flow-node-wrapper" id="flow-node-2" title="Sent Catch"><span class="flow-node-core"></span></div>
-                            <div class="flow-node-wrapper" id="flow-node-3" title="Caught"><span class="flow-node-core"></span></div>
+                            <div class="flow-node-wrapper" id="flow-node-1" title="Detected"><img src="/assets/icons/node_detected.png" alt="Detected" class="flow-node-icon"></div>
+                            <div class="flow-node-wrapper" id="flow-node-2" title="Sent Catch"><img src="/assets/icons/node_sent.png" alt="Sent Catch" class="flow-node-icon"></div>
+                            <div class="flow-node-wrapper" id="flow-node-3" title="Caught"><img src="/assets/icons/node_caught.png" alt="Caught" class="flow-node-icon"></div>
                         </div>
                     </div>
                     <div class="flow-labels">
@@ -97,7 +105,7 @@
             <!-- Metrics -->
             <div class="card">
                 <div class="card-num">METRICS</div>
-                <div class="card-icon">⬡</div>
+                <div class="card-icon"><img src="/assets/icons/metrics_mask.png" alt="METRICS" class="card-custom-icon card-icon-metrics"></div>
                 <h3>Acquisition Stats</h3>
                 <p id="stat-hf-model" style="margin-bottom:10px;">Model: loading...</p>
                 
@@ -129,8 +137,6 @@
                 <p style="color:rgba(255,255,255,0.5); font-size:12px; margin-bottom:5px;">Auto-synced every 6 hours via Pokétwo</p>
                 <div style="display:flex; align-items:center; margin-top:10px;">
                     <div id="metric-pokecoins" style="font-family:'Bebas Neue'; font-size:48px; color:#ffd700; text-shadow:0 0 15px rgba(255,215,0,0.3);">0</div>
-                    <img src="/assets/pokecoin.png" alt="Pokécoin" class="pokecoin-inline">
-                    <span style="font-size:14px; font-weight:700; color:rgba(255,255,255,0.7); margin-left:6px;">POKÉCOINS</span>
                 </div>
             </div>
         </div>
