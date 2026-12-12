@@ -8,6 +8,9 @@ ENV DOCKER=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
+    OMP_NUM_THREADS=1 \
+    OPENBLAS_NUM_THREADS=1 \
+    MALLOC_ARENA_MAX=2 \
     PORT=8080
 
 # System libraries needed for Pillow image decoding, onnxruntime CPU threads, and TLS

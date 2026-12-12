@@ -30,8 +30,8 @@ BANNED_HF_PATH = os.path.join(BASE_DIR, "banned_hf_models.txt")
 POKETWO_ID = "716390085896962058"
 PROJECT_NAME = os.getenv("PROJECT_NAME", "DARK ZEUS")
 BALANCE_CHECK_INTERVAL = 21600  # Fixed once per 6 hours (in seconds)
-RENDER_WAIT_MULTIPLIER = 1.30
-RENDER_QUEUE_GAP_SECONDS = 10.0
+RENDER_WAIT_MULTIPLIER = 1.10
+RENDER_QUEUE_GAP_SECONDS = float(os.environ.get("RENDER_QUEUE_GAP_SECONDS", "2.0"))
 
 _RENDER_SPAWN_QUEUE = None
 _RENDER_QUEUE_STARTED = False
@@ -41,7 +41,7 @@ _RENDER_QUEUE_DEPTH = 0
 
 
 def get_wait_multiplier():
-    """Returns 1.30 (+30% slower waits) when running on Render, otherwise 1.0."""
+    """Returns 1.10 when running on Render for steady cadence, otherwise 1.0."""
     return RENDER_WAIT_MULTIPLIER if is_render_env() else 1.0
 
 
@@ -67,7 +67,7 @@ def _ensure_render_queue_worker():
                         gap = RENDER_QUEUE_GAP_SECONDS - elapsed
                         if gap > 0:
                             print_and_log(
-                                f"[{PROJECT_NAME}] [RENDER QUEUE] Cooling down {gap:.1f}s (10s request gap) before next AI check...",
+                                f"[{PROJECT_NAME}] [RENDER QUEUE] Cooling down {gap:.1f}s ({RENDER_QUEUE_GAP_SECONDS:.1f}s queue gap) before next AI check...",
                                 "\033[93m",
                             )
                             time.sleep(gap)
@@ -85,7 +85,7 @@ def _ensure_render_queue_worker():
 
 
 def enqueue_spawn_task(fn, *args):
-    """On Render, serializes all AI spawn requests through a 10s-gapped FIFO queue to protect RAM/API limits."""
+    """On Render, serializes AI spawn classification through a single-worker FIFO queue (<400MB RAM)."""
     global _RENDER_QUEUE_DEPTH
     if is_render_env():
         _ensure_render_queue_worker()
@@ -94,7 +94,7 @@ def enqueue_spawn_task(fn, *args):
             pos = _RENDER_QUEUE_DEPTH
         if pos > 1:
             print_and_log(
-                f"[{PROJECT_NAME}] [RENDER QUEUE] Queued spawn request #{pos} (10s sequential gap).",
+                f"[{PROJECT_NAME}] [RENDER QUEUE] Queued spawn request #{pos} ({RENDER_QUEUE_GAP_SECONDS:.1f}s gap).",
                 "\033[96m",
             )
         _RENDER_SPAWN_QUEUE.put((fn, args))
@@ -289,6 +289,22 @@ def get_rarity(name):
         if s in name_lower: return "LEGENDARY"
     return "COMMON"
 
+def _record_banned_hf_model(model_id):
+    """Records an unsupported or consistently failing HF model ID once in banned_hf_models.txt."""
+    if not model_id:
+        return
+    try:
+        existing = set()
+        if os.path.exists(BANNED_HF_PATH):
+            with open(BANNED_HF_PATH, "r", encoding="utf-8") as bf:
+                existing = {line.strip() for line in bf if line.strip()}
+        if model_id not in existing:
+            with open(BANNED_HF_PATH, "a", encoding="utf-8") as bf:
+                bf.write(f"{model_id}\n")
+    except Exception:
+        pass
+
+
 def query_huggingface(image_bytes, hf_token, model_id, content_type="image/png"):
     """Queries Hugging Face router endpoint for image classification, failing fast on unsupported/auth errors."""
     endpoints = [
@@ -304,11 +320,15 @@ def query_huggingface(image_bytes, hf_token, model_id, content_type="image/png")
         for attempt in range(2):
             try:
                 response = requests.post(api_url, headers=headers, data=image_bytes, timeout=6)
-                if response.status_code in (400, 401, 402, 403, 404):
+                if response.status_code in (400, 404, 410):
+                    return "UNSUPPORTED"
+                if response.status_code in (401, 402, 403):
                     return None
                 res = response.json()
                 if isinstance(res, dict) and "error" in res:
                     err_msg = res.get("error", "")
+                    if "not supported" in err_msg.lower():
+                        return "UNSUPPORTED"
                     if "loading" in err_msg.lower():
                         est_time = min(float(res.get("estimated_time", 5.0)), 10.0)
                         print(f"[{PROJECT_NAME}] Hugging Face model is loading. Waiting {est_time}s (Attempt {attempt+1}/2)...")
@@ -396,19 +416,21 @@ def classify_pokemon(image_url, hf_token, primary_model):
             "mtmptr/pokemon_classifier"
         ]
 
-        if all(m in banned_models for m in backup_models):
-            banned_models = set()
-            try:
-                os.remove(BANNED_HF_PATH)
-            except Exception:
-                pass
+        if models_to_try and all(m in banned_models for m in models_to_try):
+            return None
 
         for m in backup_models:
             if m not in models_to_try and m not in banned_models:
                 models_to_try.append(m)
 
         def query_single_model(model_id):
+            if model_id in banned_models:
+                return None
             res = query_huggingface(img_bytes, hf_token, model_id, content_type=content_type)
+            if res == "UNSUPPORTED":
+                banned_models.add(model_id)
+                _record_banned_hf_model(model_id)
+                return None
             if res == "DNS_ERROR" or res is None or not isinstance(res, list):
                 return None
             for pred in res[:3]:
@@ -423,16 +445,16 @@ def classify_pokemon(image_url, hf_token, primary_model):
         LATEST_SPAWN_PREDICTIONS.clear()
 
         if is_render_env():
-            # Slow, memory-safe sequential HF detection on Render (1 model at a time, +30% pacing)
-            for idx_m, m_id in enumerate(models_to_try[:3]):
+            render_batch = models_to_try[:3]
+            for idx_m, m_id in enumerate(render_batch):
                 result = query_single_model(m_id)
                 if result:
                     candidates.append(result)
                     LATEST_SPAWN_PREDICTIONS[result[2]] = result[0]
                     print(f"\033[92m[{PROJECT_NAME}] [RENDER HF] {result[2].split('/')[-1]} -> {result[0]} ({result[1]:.2f})\033[0m")
                     break
-                if idx_m < 2:
-                    time.sleep(1.0 * get_wait_multiplier())
+                if idx_m < len(render_batch) - 1:
+                    time.sleep(0.6)
         else:
             try:
                 with ThreadPoolExecutor(max_workers=3) as executor:
@@ -610,13 +632,9 @@ def on_message(resp, bot, token, stop_event=None):
                             bad_models.append(model_id)
                     
                     if bad_models:
-                        try:
-                            with open(BANNED_HF_PATH, "a", encoding="utf-8") as bf:
-                                for bm in bad_models:
-                                    bf.write(f"{bm}\n")
-                                    print_and_log(f"[{PROJECT_NAME}] [VERIFIER] Model {bm.split('/')[-1]} guessed '{LATEST_SPAWN_PREDICTIONS[bm]}' but it was '{pokemon_name}'. Model struck off list!", "\033[91m")
-                        except Exception as e:
-                            print(f"Error banning models: {e}")
+                        for bm in bad_models:
+                            _record_banned_hf_model(bm)
+                            print_and_log(f"[{PROJECT_NAME}] [VERIFIER] Model {bm.split('/')[-1]} guessed '{LATEST_SPAWN_PREDICTIONS[bm]}' but it was '{pokemon_name}'. Model struck off list!", "\033[91m")
                     LATEST_SPAWN_PREDICTIONS.clear()
                 
                 # Bulletproof Self Identification
@@ -705,7 +723,7 @@ def on_message(resp, bot, token, stop_event=None):
             print_and_log(f"[{PROJECT_NAME}] Wrong guess detected! Requesting hint after delay...", "\033[93m")
             def send_delayed_hint():
                 global LAST_HINT_TIME
-                time.sleep(2.5 * get_wait_multiplier())
+                time.sleep(2.2 if is_render_env() else 2.5)
                 LAST_HINT_TIME = time.time()
                 bot.sendMessage(channel_id, f"<@{POKETWO_ID}> h")
             threading.Thread(target=send_delayed_hint, daemon=True).start()
@@ -732,7 +750,7 @@ def on_message(resp, bot, token, stop_event=None):
                     LAST_CATCH_TIME = time.time()
 
                     def send_hint_catch(p_guess, c_id):
-                        time.sleep(2.0 * get_wait_multiplier())
+                        time.sleep(1.8 if is_render_env() else 2.0)
                         cmd_text = f"<@{POKETWO_ID}> c {p_guess}"
                         bot.sendMessage(c_id, cmd_text)
                         RECENT_SENT_CATCHES[c_id] = time.time()
@@ -884,10 +902,10 @@ def on_message(resp, bot, token, stop_event=None):
                     def _process_spawn(spawn_url, tok, model_name, c_id):
                         if stop_event is not None and stop_event.is_set():
                             return
-                        wm = get_wait_multiplier()
-                        if is_render_env():
-                            # Slow down Render AI pipeline intentionally (+30% cadence) to stay light and steady
-                            time.sleep(1.5 * wm)
+                        on_render = is_render_env()
+                        if on_render:
+                            # Short CDN settle so AI runs first without starving before hint fallback
+                            time.sleep(0.5)
                         # Re-read live credentials from Supabase/config so real-time HF edits apply even while queued
                         live_state = get_node_state(token)
                         tok = live_state.get("huggingface_token", tok).strip() or tok
@@ -900,7 +918,7 @@ def on_message(resp, bot, token, stop_event=None):
                             pass
                         pokemon_names = classify_pokemon(spawn_url, tok, model_name)
                         if pokemon_names:
-                            catch_delay = 2.0 * wm
+                            catch_delay = 1.5 if on_render else 2.0
                             print_and_log(f"[{PROJECT_NAME}] [AI] Identified candidates: {pokemon_names}. Waiting {catch_delay:.2f}s to catch...", "\033[92m")
                             try:
                                 from web_server import broadcast_engine_state
@@ -911,12 +929,13 @@ def on_message(resp, bot, token, stop_event=None):
                             time.sleep(catch_delay)
 
                             global LAST_CATCH_TIME
-                            for p_name in pokemon_names:
+                            for idx_p, p_name in enumerate(pokemon_names):
                                 bot.sendMessage(c_id, f"<@{POKETWO_ID}> c {p_name}")
                                 RECENT_SENT_CATCHES[c_id] = time.time()
                                 LAST_CATCH_TIME = time.time()
                                 print_and_log(f"[{PROJECT_NAME}] [AI] CATCH sent for: {p_name}", "\033[92m")
-                                time.sleep(1.0 * wm)
+                                if idx_p < len(pokemon_names) - 1:
+                                    time.sleep(1.0)
 
                             try:
                                 from web_server import broadcast_engine_state
@@ -924,7 +943,7 @@ def on_message(resp, bot, token, stop_event=None):
                             except Exception:
                                 pass
 
-                            hint_wait = 8.0 * wm
+                            hint_wait = 9.0 if on_render else 8.0
                             def timeout_hint(spawn_time, ch_id, wait_s=hint_wait):
                                 global LAST_HINT_TIME
                                 time.sleep(wait_s)
@@ -935,7 +954,7 @@ def on_message(resp, bot, token, stop_event=None):
 
                             threading.Thread(target=timeout_hint, args=(LAST_CATCH_TIME, c_id), daemon=True).start()
                         else:
-                            hint_wait = 8.0 * wm
+                            hint_wait = 8.0
                             print_and_log(f"[{PROJECT_NAME}] Could not identify Pokemon from image. Waiting {hint_wait:.1f}s before fallback hint...", "\033[93m")
 
                             def delayed_fallback_hint(ch_id, spawn_time, wait_s=hint_wait):
@@ -1028,7 +1047,7 @@ def _prewarm_deployment_onnx():
 
 def setup(bot, token=None, stop_event=None):
     if is_render_env():
-        mode_label = "RENDER QUEUED (HF + SAFE ONNX, 10s GAP, +30% WAIT)"
+        mode_label = f"RENDER GEN9 INT8 (<400MB FIFO QUEUE, {RENDER_QUEUE_GAP_SECONDS:.1f}s GAP)"
     elif is_deployment_env():
         mode_label = "DEPLOYMENT ONNX"
     else:

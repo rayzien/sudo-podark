@@ -21,7 +21,7 @@ def _get_vision_engine_label():
     from i_catch import is_deployment_env
 
     if is_render_env():
-        return "Render Safe (HF Router + Memory-Guarded ONNX, 10s FIFO Queue, +30% Wait)"
+        return "Render Gen 1-9 INT8 ONNX (<400MB FIFO Queue, Fast AI)"
     if is_deployment_env():
         return "ONNX (Deployment)"
     return "PyTorch Local (Gen 1-9) + ONNX Fallback"

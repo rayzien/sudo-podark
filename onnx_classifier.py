@@ -1,3 +1,4 @@
+import gc
 import glob
 import io
 import json
@@ -14,7 +15,13 @@ ONNX_SESSIONS = []
 ONNX_LABELS = {}
 ONNX_PREPROCESS = {}
 
+DEFAULT_INT8_RELEASE_BASE = os.environ.get(
+    "ONNX_RELEASE_BASE",
+    "https://github.com/rayzien/darkZeus/releases/latest/download",
+).strip().rstrip("/")
+DEFAULT_INT8_MODEL_FILENAME = "pokemon_classifier_gen9_int8.onnx"
 DEFAULT_ONNX_REPO = os.environ.get("ONNX_MODEL_REPO", "ash-ketchum-37884/pokemon-classifier-onnx")
+ONNX_MIN_CONFIDENCE = float(os.environ.get("ONNX_MIN_CONFIDENCE", "0.20"))
 
 DEFAULT_PREPROCESS = {
     "target_size": (224, 224),
@@ -34,8 +41,37 @@ def _is_deployment_runtime():
     )
 
 
+def _download_artifact(url, local_path, timeout_s=180):
+    """Downloads a remote ONNX/config artifact atomically via .tmp replacement."""
+    import requests
+
+    tmp_path = local_path + ".tmp"
+    try:
+        with requests.get(url, stream=True, timeout=timeout_s, allow_redirects=True) as resp:
+            if resp.status_code != 200:
+                print(f"[DARK ZEUS] [ONNX] Download failed ({url}): HTTP {resp.status_code}")
+                return False
+            with open(tmp_path, "wb") as f:
+                for chunk in resp.iter_content(chunk_size=1024 * 1024):
+                    if chunk:
+                        f.write(chunk)
+        if os.path.getsize(tmp_path) == 0:
+            os.remove(tmp_path)
+            return False
+        os.replace(tmp_path, local_path)
+        return True
+    except Exception as e:
+        print(f"[DARK ZEUS] [ONNX] Failed downloading {url}: {e}")
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except Exception:
+            pass
+        return False
+
+
 def ensure_onnx_model(repo_id=None, target_dir=None):
-    """Ensures a local ONNX Pokemon model + sidecar configs exist, downloading for Render/Docker if missing."""
+    """Ensures a memory-safe ONNX Pokemon model + sidecar configs exist for Render/Docker/PC."""
     dest_dir = target_dir or MODELS_DIR
     existing = sorted(
         set(
@@ -43,56 +79,61 @@ def ensure_onnx_model(repo_id=None, target_dir=None):
             + glob.glob(os.path.join(dest_dir, "*.onnx"))
         )
     )
-    if existing:
+    if any(can_load_onnx_safely(p)[0] for p in existing):
         return True
 
     if os.environ.get("ONNX_AUTO_DOWNLOAD", "").lower() in ("0", "false", "no", "off"):
         return False
 
-    repo = (repo_id or DEFAULT_ONNX_REPO).strip()
-    if not repo:
-        return False
-
     try:
-        import requests
+        import requests  # noqa: F401
     except ImportError:
         return False
 
     os.makedirs(dest_dir, exist_ok=True)
-    artifacts = [
+
+    # 1. Prefer compact Gen 1-9 INT8 ONNX bundle (~84MB, <260MB peak RSS on Render Free)
+    if not repo_id and DEFAULT_INT8_RELEASE_BASE:
+        stem = os.path.splitext(DEFAULT_INT8_MODEL_FILENAME)[0]
+        int8_path = os.path.join(dest_dir, DEFAULT_INT8_MODEL_FILENAME)
+        int8_cfg = os.path.join(dest_dir, f"{stem}.config.json")
+        int8_pre = os.path.join(dest_dir, f"{stem}.preprocessor_config.json")
+        release_artifacts = [
+            (f"{DEFAULT_INT8_RELEASE_BASE}/config.json", int8_cfg, 20),
+            (f"{DEFAULT_INT8_RELEASE_BASE}/preprocessor_config.json", int8_pre, 20),
+            (f"{DEFAULT_INT8_RELEASE_BASE}/{DEFAULT_INT8_MODEL_FILENAME}", int8_path, 180),
+        ]
+        print(f"[DARK ZEUS] [ONNX] Downloading Gen 1-9 INT8 ONNX model from {DEFAULT_INT8_RELEASE_BASE}...")
+        ok_all = True
+        for url, local_path, timeout_s in release_artifacts:
+            if os.path.exists(local_path) and os.path.getsize(local_path) > 0:
+                continue
+            if not _download_artifact(url, local_path, timeout_s=timeout_s):
+                ok_all = False
+                break
+        if ok_all and os.path.exists(int8_path) and can_load_onnx_safely(int8_path)[0]:
+            print(f"[DARK ZEUS] [ONNX] Cached Gen 1-9 INT8 ONNX model ready in {dest_dir}")
+            return True
+
+    # 2. Fallback to Hugging Face ONNX repository if configured/needed
+    repo = (repo_id or DEFAULT_ONNX_REPO).strip()
+    if not repo:
+        return False
+
+    hf_artifacts = [
         ("config.json", os.path.join(dest_dir, "config.json"), 15),
         ("preprocessor_config.json", os.path.join(dest_dir, "preprocessor_config.json"), 15),
         ("onnx/model.onnx", os.path.join(dest_dir, "pokemon_classifier.onnx"), 180),
     ]
     print(f"[DARK ZEUS] [ONNX] Downloading ONNX model files from {repo}...")
-    for remote_rel, local_path, timeout_s in artifacts:
+    for remote_rel, local_path, timeout_s in hf_artifacts:
         if os.path.exists(local_path) and os.path.getsize(local_path) > 0:
             continue
         url = f"https://huggingface.co/{repo}/resolve/main/{remote_rel}"
-        tmp_path = local_path + ".tmp"
-        try:
-            with requests.get(url, stream=True, timeout=timeout_s, allow_redirects=True) as resp:
-                if resp.status_code != 200:
-                    print(f"[DARK ZEUS] [ONNX] Download failed for {remote_rel}: HTTP {resp.status_code}")
-                    return False
-                with open(tmp_path, "wb") as f:
-                    for chunk in resp.iter_content(chunk_size=1024 * 1024):
-                        if chunk:
-                            f.write(chunk)
-            if os.path.getsize(tmp_path) == 0:
-                os.remove(tmp_path)
-                return False
-            os.replace(tmp_path, local_path)
-        except Exception as e:
-            print(f"[DARK ZEUS] [ONNX] Failed downloading {remote_rel}: {e}")
-            try:
-                if os.path.exists(tmp_path):
-                    os.remove(tmp_path)
-            except Exception:
-                pass
+        if not _download_artifact(url, local_path, timeout_s=timeout_s):
             return False
 
-    onnx_ok = any(os.path.exists(os.path.join(dest_dir, fn)) for fn in ("pokemon_classifier.onnx",))
+    onnx_ok = os.path.exists(os.path.join(dest_dir, "pokemon_classifier.onnx"))
     if onnx_ok:
         print(f"[DARK ZEUS] [ONNX] Cached ONNX model ready in {dest_dir}")
     return onnx_ok
@@ -102,10 +143,14 @@ def ensure_onnx_model(repo_id=None, target_dir=None):
 
 
 def _find_model_sidecar(model_path, filename):
-    """Finds config.json or preprocessor_config.json next to model_path or in models/."""
+    """Finds stem-specific `<stem>.<filename>` first, then sibling/default `config.json`."""
     candidates = []
     if model_path:
-        candidates.append(os.path.join(os.path.dirname(os.path.abspath(model_path)), filename))
+        abs_m = os.path.abspath(model_path)
+        model_dir = os.path.dirname(abs_m)
+        stem = os.path.splitext(os.path.basename(abs_m))[0]
+        candidates.append(os.path.join(model_dir, f"{stem}.{filename}"))
+        candidates.append(os.path.join(model_dir, filename))
     candidates.append(os.path.join(MODELS_DIR, filename))
     candidates.append(os.path.join(BASE_DIR, filename))
     for path in candidates:
@@ -160,7 +205,7 @@ def load_id2label(model_path=""):
 
 
 def can_load_onnx_safely(model_path):
-    """Guards against kernel OOM kills on 512MB Render Free instances when loading large (>120MB) ONNX graphs."""
+    """Enforces <=400MB Render memory ceiling by allowing INT8 (~84MB) while skipping >110MB FP32 ONNX graphs."""
     try:
         size_mb = os.path.getsize(model_path) / (1024 * 1024)
     except Exception:
@@ -171,13 +216,30 @@ def can_load_onnx_safely(model_path):
 
     mem_mb = get_container_memory_mb()
     if mem_mb is not None and mem_mb <= 768:
-        # Python/aiohttp/discum/numpy occupy ~160-200MB; an ONNX model allocates ~1.5x file size in weights+arena
-        estimated_peak_mb = 180.0 + size_mb * 1.45
-        if estimated_peak_mb > mem_mb * 0.90:
+        if size_mb > 110.0:
             return False, size_mb, mem_mb
-    elif is_render_env() and size_mb > 120.0:
+        # Measured Python+discum+aiohttp+ORT base (~80-120MB) + ~1.45x INT8 weights/activations
+        estimated_peak_mb = 120.0 + size_mb * 1.45
+        if estimated_peak_mb > min(400.0, mem_mb * 0.85):
+            return False, size_mb, mem_mb
+    elif is_render_env() and size_mb > 110.0:
         return False, size_mb, mem_mb
     return True, size_mb, mem_mb
+
+
+def _scan_onnx_paths():
+    paths = set(
+        glob.glob(os.path.join(BASE_DIR, "*.onnx"))
+        + glob.glob(os.path.join(MODELS_DIR, "*.onnx"))
+    )
+    return sorted(
+        paths,
+        key=lambda p: (
+            0 if "int8" in os.path.basename(p).lower() else 1,
+            os.path.getsize(p) if os.path.exists(p) else 0,
+            p,
+        ),
+    )
 
 
 def init_onnx_models():
@@ -192,20 +254,11 @@ def init_onnx_models():
     except ImportError:
         return False
 
-    model_paths = sorted(
-        set(
-            glob.glob(os.path.join(BASE_DIR, "*.onnx"))
-            + glob.glob(os.path.join(MODELS_DIR, "*.onnx"))
-        )
-    )
-    if not model_paths and _is_deployment_runtime():
+    model_paths = _scan_onnx_paths()
+    has_safe_model = any(can_load_onnx_safely(p)[0] for p in model_paths)
+    if (not model_paths or not has_safe_model) and (_is_deployment_runtime() or is_render_env()):
         if ensure_onnx_model():
-            model_paths = sorted(
-                set(
-                    glob.glob(os.path.join(BASE_DIR, "*.onnx"))
-                    + glob.glob(os.path.join(MODELS_DIR, "*.onnx"))
-                )
-            )
+            model_paths = _scan_onnx_paths()
     if not model_paths:
         return False
 
@@ -213,7 +266,7 @@ def init_onnx_models():
         safe, size_mb, mem_mb = can_load_onnx_safely(path)
         if not safe:
             print(
-                f"[DARK ZEUS] [RENDER GUARD] Skipping {size_mb:.1f}MB ONNX model in {mem_mb or 512}MB container to prevent OOM crash; using Hugging Face + Visual Memory."
+                f"[DARK ZEUS] [RENDER GUARD] Skipping {size_mb:.1f}MB ONNX model in {mem_mb or 512}MB container to stay <400MB."
             )
             continue
         try:
@@ -291,7 +344,16 @@ def classify_image(image_bytes):
             input_name = session.get_inputs()[0].name
             outputs = session.run(None, {input_name: tensor})
             logits = outputs[0][0]
-            top_idx = int(np.argmax(logits))
+            exp = np.exp(logits - np.max(logits))
+            probs = exp / np.sum(exp)
+            top_idx = int(np.argmax(probs))
+            conf = float(probs[top_idx])
+
+            if conf < ONNX_MIN_CONFIDENCE:
+                print(
+                    f"[DARK ZEUS] [ONNX LOCAL] Low confidence ({conf:.2f} < {ONNX_MIN_CONFIDENCE:.2f}) on {os.path.basename(model_path)}; falling back cleanly."
+                )
+                continue
 
             label_map = ONNX_LABELS.get(model_path)
             if label_map is None:
@@ -302,7 +364,7 @@ def classify_image(image_bytes):
                 predicted = label_map[str(top_idx)]
                 if predicted:
                     print(
-                        f"\033[92m[DARK ZEUS] [ONNX LOCAL] Model {os.path.basename(model_path)} predicted: {predicted}\033[0m"
+                        f"\033[92m[DARK ZEUS] [ONNX LOCAL] Model {os.path.basename(model_path)} predicted: {predicted} ({conf:.2f})\033[0m"
                     )
                     return predicted
 
@@ -312,10 +374,13 @@ def classify_image(image_bytes):
             if fallback_pokemon and top_idx < len(fallback_pokemon):
                 predicted = fallback_pokemon[top_idx]
                 print(
-                    f"\033[92m[DARK ZEUS] [ONNX LOCAL] Model {os.path.basename(model_path)} predicted: {predicted}\033[0m"
+                    f"\033[92m[DARK ZEUS] [ONNX LOCAL] Model {os.path.basename(model_path)} predicted: {predicted} ({conf:.2f})\033[0m"
                 )
                 return predicted
         except Exception as e:
             print(f"[ONNX] Inference exception on {model_path}: {e}")
+        finally:
+            if is_render_env():
+                gc.collect()
 
     return None
