@@ -1369,7 +1369,9 @@ async function pushConfig(deltaOverride = null) {
         'pokecoins_balance',
         'spam_sent_count',
         'last_balance_check',
-        'spam_paused_until'
+        'spam_paused_until',
+        'render_ai_wait_sec',
+        'render_ai_last_sec'
     ]);
     let payload;
     if (deltaOverride && typeof deltaOverride === 'object') {

@@ -116,7 +116,12 @@ def is_deployment_env():
         return True
     return False
 
-# Global cooldown tracker
+DEFAULT_RENDER_AI_WAIT_SEC = 25.0
+MIN_RENDER_AI_WAIT_SEC = 8.0
+MAX_RENDER_AI_WAIT_SEC = 60.0
+RENDER_AI_HEADROOM_SEC = 3.0
+
+# Global & per-channel cooldown trackers
 LAST_CATCH_TIME = 0.0
 LAST_SUCCESSFUL_CATCH_TIME = 0.0
 LAST_HINT_TIME = 0.0
@@ -125,7 +130,65 @@ ACTIVE_CONFIRMATIONS = {}  # channel_id: {message_id, author_id, flags, yes_id, 
 CHANNEL_IMAGES = {}
 CHANNEL_IMAGE_BYTES = {}
 RECENT_SENT_CATCHES = {}  # channel_id: timestamp
+CHANNEL_LAST_SPAWN_TS = {}  # channel_id: timestamp
+CHANNEL_AI_START_TS = {}  # channel_id: timestamp
+CHANNEL_LAST_CAUGHT_TS = {}  # channel_id: timestamp
+CHANNEL_LAST_HINT_TS = {}  # channel_id: timestamp
 LATEST_SPAWN_PREDICTIONS = {}  # model_id: prediction
+
+
+def get_render_ai_wait_sec(config=None):
+    """Returns the learned Render-only per-catch AI wait budget (default 25.0s)."""
+    cfg = config if config is not None else read_config()
+    raw = str((cfg or {}).get("render_ai_wait_sec", "") or "").strip()
+    if raw:
+        try:
+            val = float(raw)
+            if val >= MIN_RENDER_AI_WAIT_SEC:
+                return min(MAX_RENDER_AI_WAIT_SEC, round(val, 2))
+        except ValueError:
+            pass
+    return DEFAULT_RENDER_AI_WAIT_SEC
+
+
+def _schedule_fallback_hint(bot, ch_id, ref_ts, wait_s, message_text):
+    """Schedules a channel-scoped fallback hint only if no catch/hint completed after ref_ts."""
+    def _wait_and_hint():
+        global LAST_HINT_TIME
+        time.sleep(wait_s)
+        last_caught = CHANNEL_LAST_CAUGHT_TS.get(ch_id, 0.0)
+        last_hint = CHANNEL_LAST_HINT_TS.get(ch_id, 0.0)
+        if last_caught < ref_ts and last_hint < ref_ts:
+            print_and_log(message_text, "\033[93m")
+            now_h = time.time()
+            LAST_HINT_TIME = now_h
+            CHANNEL_LAST_HINT_TS[ch_id] = now_h
+            bot.sendMessage(ch_id, f"<@{POKETWO_ID}> h")
+
+    threading.Thread(target=_wait_and_hint, daemon=True).start()
+
+
+def record_render_ai_learning(elapsed_sec):
+    """
+    Render-only adaptive learning:
+    Counts seconds taken per AI catch and updates Supabase `render_ai_wait_sec` / `render_ai_last_sec`.
+    If elapsed < 25s, stores learned faster budget; if >= 25s, raises budget in Supabase for next catches.
+    """
+    if not is_render_env():
+        return None
+    measured = round(max(1.0, float(elapsed_sec)), 2)
+    if measured < DEFAULT_RENDER_AI_WAIT_SEC:
+        # Preserve a small +3s headroom so slight latency variance does not clip the next AI catch
+        learned = min(DEFAULT_RENDER_AI_WAIT_SEC, max(MIN_RENDER_AI_WAIT_SEC, round(measured + RENDER_AI_HEADROOM_SEC, 2)))
+        tag = f"< {int(DEFAULT_RENDER_AI_WAIT_SEC)}s"
+    else:
+        learned = min(MAX_RENDER_AI_WAIT_SEC, round(measured + RENDER_AI_HEADROOM_SEC, 2))
+        tag = f">= {int(DEFAULT_RENDER_AI_WAIT_SEC)}s"
+    print_and_log(
+        f"[{PROJECT_NAME}] [RENDER LEARN] AI catch completed in {measured:.2f}s ({tag}) -> stored Supabase budget: {learned:.2f}s",
+        "\033[96m",
+    )
+    return {"render_ai_last_sec": f"{measured:.2f}", "render_ai_wait_sec": f"{learned:.2f}"}
 
 def print_and_log(msg, color_code=""):
     ui_msg = msg
@@ -594,9 +657,24 @@ def on_message(resp, bot, token, stop_event=None):
 
         # Detection of Catch Confirmation
         if author_id == POKETWO_ID and "congratulations" in content.lower():
-            LAST_SUCCESSFUL_CATCH_TIME = time.time()
+            caught_now = time.time()
+            LAST_SUCCESSFUL_CATCH_TIME = caught_now
+            CHANNEL_LAST_CAUGHT_TS[channel_id] = caught_now
+            cfg_updates = {"spam_paused_until": "0"}
+            sync_urgent = False
             try:
-                write_config({"spam_paused_until": "0"})
+                ai_start = CHANNEL_AI_START_TS.pop(channel_id, None)
+                sent_at = RECENT_SENT_CATCHES.get(channel_id, 0.0)
+                hint_at = CHANNEL_LAST_HINT_TS.get(channel_id, 0.0)
+                if is_render_env() and ai_start and sent_at >= ai_start and hint_at < ai_start:
+                    learned_fields = record_render_ai_learning(caught_now - ai_start)
+                    if learned_fields:
+                        cfg_updates.update(learned_fields)
+                        sync_urgent = True
+            except Exception as learn_err:
+                print(f"[{PROJECT_NAME}] [RENDER LEARN] Error recording timing: {learn_err}")
+            try:
+                write_config(cfg_updates, sync=sync_urgent)
             except Exception:
                 pass
             try:
@@ -724,12 +802,15 @@ def on_message(resp, bot, token, stop_event=None):
             def send_delayed_hint():
                 global LAST_HINT_TIME
                 time.sleep(2.2 if is_render_env() else 2.5)
-                LAST_HINT_TIME = time.time()
+                now_h = time.time()
+                LAST_HINT_TIME = now_h
+                CHANNEL_LAST_HINT_TS[channel_id] = now_h
                 bot.sendMessage(channel_id, f"<@{POKETWO_ID}> h")
             threading.Thread(target=send_delayed_hint, daemon=True).start()
 
         # Hint Solver with Detailed Candidate & Command Logging
         if author_id == POKETWO_ID and "the pokémon is" in content.lower():
+            CHANNEL_LAST_HINT_TS[channel_id] = time.time()
             try:
                 print_and_log(f"[{PROJECT_NAME}] [HINT RECEIVED] Raw message: {content}", "\033[93m")
 
@@ -886,10 +967,21 @@ def on_message(resp, bot, token, stop_event=None):
 
                     print_and_log(f"[{PROJECT_NAME}] Spawn detected. Starting AI classification sequence...", "\033[96m")
 
+                    spawn_detected_ts = time.time()
+                    CHANNEL_LAST_SPAWN_TS[channel_id] = spawn_detected_ts
+                    CHANNEL_AI_START_TS[channel_id] = spawn_detected_ts
+                    render_budget = get_render_ai_wait_sec(config) if is_render_env() else 8.0
+                    if is_render_env():
+                        print_and_log(
+                            f"[{PROJECT_NAME}] [RENDER LEARN] Active per-catch AI window: {render_budget:.2f}s (local untouched)",
+                            "\033[96m",
+                        )
+
                     wait_mult = get_wait_multiplier()
-                    # Pause the spawner longer (+30% on Render) so queued spawns don't get buried
+                    # Pause the spawner longer on Render so spawns aren't buried during the adaptive AI window
+                    pause_duration = min(75.0, max(25.0 * wait_mult, render_budget + 5.0)) if is_render_env() else (25.0 * wait_mult)
                     try:
-                        write_config({"spam_paused_until": str(time.time() + (25.0 * wait_mult))}, sync=False)
+                        write_config({"spam_paused_until": str(spawn_detected_ts + pause_duration)}, sync=False)
                     except Exception:
                         pass
 
@@ -899,11 +991,13 @@ def on_message(resp, bot, token, stop_event=None):
                     except Exception:
                         pass
 
-                    def _process_spawn(spawn_url, tok, model_name, c_id):
+                    def _process_spawn(spawn_url, tok, model_name, c_id, spawn_ts=spawn_detected_ts, budget_s=render_budget):
                         if stop_event is not None and stop_event.is_set():
                             return
                         on_render = is_render_env()
                         if on_render:
+                            # Refresh learned budget from latest Supabase/config cache before classifying
+                            budget_s = get_render_ai_wait_sec()
                             # Short CDN settle so AI runs first without starving before hint fallback
                             time.sleep(0.5)
                         # Re-read live credentials from Supabase/config so real-time HF edits apply even while queued
@@ -929,10 +1023,15 @@ def on_message(resp, bot, token, stop_event=None):
                             time.sleep(catch_delay)
 
                             global LAST_CATCH_TIME
+                            send_ts = 0.0
                             for idx_p, p_name in enumerate(pokemon_names):
+                                # Record timestamps BEFORE sendMessage so fast Poketwo replies cannot trigger false hint timeouts
+                                pre_send = time.time()
+                                if send_ts == 0.0:
+                                    send_ts = pre_send
+                                RECENT_SENT_CATCHES[c_id] = pre_send
+                                LAST_CATCH_TIME = pre_send
                                 bot.sendMessage(c_id, f"<@{POKETWO_ID}> c {p_name}")
-                                RECENT_SENT_CATCHES[c_id] = time.time()
-                                LAST_CATCH_TIME = time.time()
                                 print_and_log(f"[{PROJECT_NAME}] [AI] CATCH sent for: {p_name}", "\033[92m")
                                 if idx_p < len(pokemon_names) - 1:
                                     time.sleep(1.0)
@@ -943,29 +1042,31 @@ def on_message(resp, bot, token, stop_event=None):
                             except Exception:
                                 pass
 
-                            hint_wait = 9.0 if on_render else 8.0
-                            def timeout_hint(spawn_time, ch_id, wait_s=hint_wait):
-                                global LAST_HINT_TIME
-                                time.sleep(wait_s)
-                                if LAST_SUCCESSFUL_CATCH_TIME < spawn_time and LAST_HINT_TIME < spawn_time:
-                                    print_and_log(f"[{PROJECT_NAME}] {wait_s:.1f}s passed without catch confirmation. Dispatching fallback hint...", "\033[93m")
-                                    LAST_HINT_TIME = time.time()
-                                    bot.sendMessage(ch_id, f"<@{POKETWO_ID}> h")
+                            if on_render:
+                                remaining_s = max(6.0, budget_s - max(0.0, time.time() - spawn_ts))
+                            else:
+                                remaining_s = 8.0
 
-                            threading.Thread(target=timeout_hint, args=(LAST_CATCH_TIME, c_id), daemon=True).start()
+                            _schedule_fallback_hint(
+                                bot,
+                                c_id,
+                                spawn_ts,
+                                remaining_s,
+                                f"[{PROJECT_NAME}] {remaining_s:.1f}s passed without catch confirmation. Dispatching fallback hint...",
+                            )
                         else:
-                            hint_wait = 8.0
+                            if on_render:
+                                hint_wait = max(6.0, budget_s - max(0.0, time.time() - spawn_ts))
+                            else:
+                                hint_wait = 8.0
                             print_and_log(f"[{PROJECT_NAME}] Could not identify Pokemon from image. Waiting {hint_wait:.1f}s before fallback hint...", "\033[93m")
-
-                            def delayed_fallback_hint(ch_id, spawn_time, wait_s=hint_wait):
-                                global LAST_HINT_TIME
-                                time.sleep(wait_s)
-                                if LAST_SUCCESSFUL_CATCH_TIME < spawn_time and LAST_HINT_TIME < spawn_time:
-                                    print_and_log(f"[{PROJECT_NAME}] {wait_s:.1f}s elapsed. Sending fallback hint command...", "\033[93m")
-                                    LAST_HINT_TIME = time.time()
-                                    bot.sendMessage(ch_id, f"<@{POKETWO_ID}> h")
-
-                            threading.Thread(target=delayed_fallback_hint, args=(c_id, time.time()), daemon=True).start()
+                            _schedule_fallback_hint(
+                                bot,
+                                c_id,
+                                spawn_ts,
+                                hint_wait,
+                                f"[{PROJECT_NAME}] {hint_wait:.1f}s elapsed. Sending fallback hint command...",
+                            )
 
                     enqueue_spawn_task(_process_spawn, url, hf_token, hf_model, channel_id)
 
