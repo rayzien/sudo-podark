@@ -480,7 +480,7 @@ def _start_slot_instance(slot_key, token, stop_event, instance_rec):
     import spawner
     import utility_controller
     import web_server
-    from interaction_handler import interaction_handler
+    import interaction_handler
 
     backoff = 5
     while not stop_event.is_set():
