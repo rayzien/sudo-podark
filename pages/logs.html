@@ -3,15 +3,17 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>PROJECT DARK v4.0.0 — Pokédex Logs</title>
+    <title>DARK ZEUS</title>
     <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Space+Grotesk:wght@300;400;700&family=Playfair+Display:ital,wght@0,400;0,900;1,400&display=swap" rel="stylesheet">
+    <link rel="icon" type="image/x-icon" href="/favicon.ico">
+    <link rel="icon" type="image/png" href="/assets/favicon.png">
     <link rel="stylesheet" href="/common/style.css">
 </head>
 <body>
 
     <!-- PAGE LOADER -->
     <div id="loader">
-        <div class="loader-logo">PROJECT DARK</div>
+        <div class="loader-logo">DARK ZEUS</div>
         <div class="loader-bar-wrap"><div class="loader-bar"></div></div>
     </div>
 
@@ -25,7 +27,7 @@
     <div class="vignette"></div>
 
     <!-- WATERMARK -->
-    <div id="wm">PROJECT DARK</div>
+    <div id="wm">DARK ZEUS</div>
 
     <!-- NOTIFICATION TOAST -->
     <div id="notif-toast">
@@ -49,11 +51,34 @@
             <div class="card" style="grid-column: 1 / -1;">
                 <div class="card-num">LOGS_01</div>
                 <div class="card-icon">⬡</div>
-                <h3>Live Pokédex Terminal Console</h3>
-                <p style="margin-bottom:20px;">Real-time event stream from selfbot listener, AI classifier, and Discord gateway</p>
-                
-                <div style="background:var(--c3); border:1px solid rgba(255,255,255,0.1); border-radius:10px; padding:20px; font-family:'Space Grotesk'; font-size:12px; color:rgba(255,255,255,0.7); max-height:600px; overflow-y:auto; overflow-x:hidden;" id="log-feed">
-                    <!-- Logs populated via WebSocket -->
+                <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; margin-bottom:8px;">
+                    <h3 style="margin-bottom:0;">Live Pokédex Terminal Console</h3>
+                    <div style="display:flex; align-items:center; gap:10px; font-family:'Space Grotesk'; font-size:11px;">
+                        <span id="log-count" style="color:rgba(255,255,255,0.65); padding:4px 10px; border:1px solid rgba(255,255,255,0.12); border-radius:999px;">0 LINES</span>
+                        <span id="log-sync-pill" style="color:var(--c2); padding:4px 10px; border:1px solid rgba(229,9,20,0.45); background:rgba(229,9,20,0.12); border-radius:999px; font-weight:700;">LIVE TERMINAL SYNC</span>
+                    </div>
+                </div>
+                <p style="margin-bottom:16px;">Real-time mirrored stream from Python terminal, AI vision, gateway, and spawner</p>
+
+                <div class="logs-toolbar">
+                    <div class="log-filter-bar">
+                        <button type="button" class="log-filter-btn active" data-filter="all" onclick="setLogFilter('all', this)">ALL</button>
+                        <button type="button" class="log-filter-btn" data-filter="catch" onclick="setLogFilter('catch', this)">CATCH</button>
+                        <button type="button" class="log-filter-btn" data-filter="ai" onclick="setLogFilter('ai', this)">AI</button>
+                        <button type="button" class="log-filter-btn" data-filter="spawner" onclick="setLogFilter('spawner', this)">SPAWNER</button>
+                        <button type="button" class="log-filter-btn" data-filter="cmd" onclick="setLogFilter('cmd', this)">CMD</button>
+                        <button type="button" class="log-filter-btn" data-filter="error" onclick="setLogFilter('error', this)">ERROR</button>
+                        <button type="button" class="log-filter-btn" data-filter="supabase" onclick="setLogFilter('supabase', this)">SUPABASE</button>
+                    </div>
+                    <div class="logs-actions">
+                        <input type="text" id="log-search" placeholder="Filter terminal..." oninput="filterLogsView()">
+                        <button type="button" class="log-filter-btn active" id="log-autoscroll-btn" onclick="toggleLogAutoScroll()">AUTO-SCROLL: ON</button>
+                        <button type="button" class="log-filter-btn" onclick="clearLogsView()">CLEAR</button>
+                    </div>
+                </div>
+
+                <div class="log-terminal-box" id="log-feed">
+                    <!-- Logs populated via WebSocket & HTTP /api/logs -->
                 </div>
             </div>
         </div>
@@ -62,16 +87,16 @@
     <!-- FOOTER -->
     <footer>
         <div class="footer-top">
-            <div class="footer-logo">PROJECT DARK</div>
+            <div class="footer-logo">DARK ZEUS</div>
             <ul class="footer-links">
                 <li><a href="/pages/index.html">◈ Home</a></li>
                 <li><a href="/pages/settings.html">⬡ Settings</a></li>
-                <li><a href="/pages/premium.html">◉ Premium</a></li>
+                <li><a href="/pages/profiles.html">◇ Profiles</a></li>
                 <li><a href="/pages/about.html">◎ About</a></li>
             </ul>
         </div>
         <div class="footer-bottom">
-            <p class="footer-copy">© 2025 PROJECT DARK — dev by rayzien (v4.0.0)</p>
+            <p class="footer-copy">© 2025 DARK ZEUS — dev by rayzien (v4.0.0)</p>
             <p class="footer-copy" id="bgCredit">Background: Engine Base</p>
         </div>
     </footer>

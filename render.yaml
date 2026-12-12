@@ -1,7 +1,8 @@
 services:
   - type: web
-    name: project-dark-nexus
+    name: dark-zeus-nexus
     env: docker
+    healthCheckPath: /api/health
     envVars:
       - key: PORT
         value: 10000
@@ -10,4 +11,18 @@ services:
       - key: RENDER
         value: "true"
       - key: PROJECT_NAME
-        value: PROJECT DARK
+        value: DARK ZEUS
+      - key: DISCORD_TOKEN
+        sync: false
+      - key: POKEMON_CHANNEL
+        sync: false
+      - key: LISTENER_ID
+        sync: false
+      - key: HF_TOKEN
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_KEY
+        sync: false
+      - key: SUPABASE_ACCESS_TOKEN
+        sync: false

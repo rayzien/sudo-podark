@@ -62,7 +62,7 @@ def handle_history(bot, token, channel_id, args, state):
                 {
                     "type": 2,
                     "style": 2,
-                    "label": "◀ Prev",
+                    "label": "< Prev",
                     "custom_id": f"history_{prev_page}",
                     "disabled": page == 1
                 },
@@ -75,14 +75,14 @@ def handle_history(bot, token, channel_id, args, state):
                 {
                     "type": 2,
                     "style": 2,
-                    "label": "Next ▶",
+                    "label": "Next >",
                     "custom_id": f"history_{next_page}",
                     "disabled": page == total_pages
                 },
                 {
                     "type": 2,
                     "style": 3,
-                    "label": "Refresh 🔄",
+                    "label": "Refresh",
                     "custom_id": f"history_{page}"
                 }
             ]

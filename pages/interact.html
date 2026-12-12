@@ -3,15 +3,17 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>PROJECT DARK v4.0.0 — Pokédex Interact</title>
+    <title>DARK ZEUS</title>
     <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Space+Grotesk:wght@300;400;700&family=Playfair+Display:ital,wght@0,400;0,900;1,400&display=swap" rel="stylesheet">
+    <link rel="icon" type="image/x-icon" href="/favicon.ico">
+    <link rel="icon" type="image/png" href="/assets/favicon.png">
     <link rel="stylesheet" href="/common/style.css">
 </head>
 <body>
 
     <!-- PAGE LOADER -->
     <div id="loader">
-        <div class="loader-logo">PROJECT DARK</div>
+        <div class="loader-logo">DARK ZEUS</div>
         <div class="loader-bar-wrap"><div class="loader-bar"></div></div>
     </div>
 
@@ -25,7 +27,7 @@
     <div class="vignette"></div>
 
     <!-- WATERMARK -->
-    <div id="wm">PROJECT DARK</div>
+    <div id="wm">DARK ZEUS</div>
 
     <!-- NOTIFICATION TOAST -->
     <div id="notif-toast">
@@ -78,7 +80,12 @@
                 <p style="margin-bottom:20px;">Available Discord Commands</p>
                 
                 <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:20px; font-family:'Space Grotesk'; font-size:12px;">
-                    <div><strong style="color:var(--c1);">.help</strong><br><span style="color:rgba(255,255,255,0.5);">View documentation</span></div>
+                    <div><strong style="color:var(--c1);">.help</strong><br><span style="color:rgba(255,255,255,0.5);">Embedded help menu</span></div>
+                    <div><strong style="color:var(--c1);">.prefix [char]</strong><br><span style="color:rgba(255,255,255,0.5);">Change command prefix</span></div>
+                    <div><strong style="color:var(--c1);">.say &lt;text&gt;</strong><br><span style="color:rgba(255,255,255,0.5);">Echo message in chat</span></div>
+                    <div><strong style="color:var(--c1);">.custom &lt;msg&gt; [count]</strong><br><span style="color:rgba(255,255,255,0.5);">Custom spammer &amp; limit</span></div>
+                    <div><strong style="color:var(--c1);">.set cid [id|all]</strong><br><span style="color:rgba(255,255,255,0.5);">Set catching channel</span></div>
+                    <div><strong style="color:var(--c1);">.hftoken [token]</strong><br><span style="color:rgba(255,255,255,0.5);">Set/view HF token</span></div>
                     <div><strong style="color:var(--c1);">.ping</strong><br><span style="color:rgba(255,255,255,0.5);">Check latency</span></div>
                     <div><strong style="color:var(--c1);">.status</strong><br><span style="color:rgba(255,255,255,0.5);">Engine stats</span></div>
                     <div><strong style="color:var(--c1);">.dark</strong><br><span style="color:rgba(255,255,255,0.5);">Toggle engine</span></div>
@@ -93,16 +100,16 @@
     <!-- FOOTER -->
     <footer>
         <div class="footer-top">
-            <div class="footer-logo">PROJECT DARK</div>
+            <div class="footer-logo">DARK ZEUS</div>
             <ul class="footer-links">
                 <li><a href="/pages/index.html">◈ Home</a></li>
                 <li><a href="/pages/settings.html">⬡ Settings</a></li>
-                <li><a href="/pages/premium.html">◉ Premium</a></li>
+                <li><a href="/pages/profiles.html">◇ Profiles</a></li>
                 <li><a href="/pages/about.html">◎ About</a></li>
             </ul>
         </div>
         <div class="footer-bottom">
-            <p class="footer-copy">© 2025 PROJECT DARK — dev by rayzien (v4.0.0)</p>
+            <p class="footer-copy">© 2025 DARK ZEUS — dev by rayzien (v4.0.0)</p>
             <p class="footer-copy" id="bgCredit">Background: Engine Base</p>
         </div>
     </footer>

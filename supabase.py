@@ -1,0 +1,516 @@
+"""
+supabase.py — Optional Supabase Persistence & Crash-Recovery Layer for DARK ZEUS
+All database tables use an isolated `zeus_` prefix so shared Supabase projects remain untouched.
+"""
+import json
+import os
+import re
+import threading
+from urllib.parse import urlparse
+
+from dotenv import load_dotenv
+import requests
+
+from utils import read_config, read_local_config
+
+load_dotenv()
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+SUPABASE_TABLES = [
+    "zeus_config",
+    "zeus_history",
+    "zeus_visual_memory",
+    "zeus_logs",
+    "zeus_runtime_state",
+]
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS public.zeus_config (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT '',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS public.zeus_history (
+    id BIGSERIAL PRIMARY KEY,
+    event_time TEXT NOT NULL DEFAULT '',
+    pokemon_name TEXT NOT NULL DEFAULT '',
+    rarity TEXT NOT NULL DEFAULT 'COMMON',
+    image_url TEXT NOT NULL DEFAULT '',
+    details TEXT NOT NULL DEFAULT '',
+    bot_source TEXT NOT NULL DEFAULT 'POKETWO',
+    status TEXT NOT NULL DEFAULT 'success',
+    learned_name TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS public.zeus_visual_memory (
+    dhash TEXT PRIMARY KEY,
+    pokemon_name TEXT NOT NULL DEFAULT '',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS public.zeus_logs (
+    id BIGSERIAL PRIMARY KEY,
+    log_time TEXT NOT NULL DEFAULT '',
+    message TEXT NOT NULL DEFAULT '',
+    level TEXT NOT NULL DEFAULT 'INFO',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS public.zeus_runtime_state (
+    node_key TEXT PRIMARY KEY,
+    engine_state TEXT NOT NULL DEFAULT 'reset',
+    last_pokemon TEXT NOT NULL DEFAULT '',
+    checkpoint_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+ALTER TABLE public.zeus_config ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.zeus_history ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.zeus_visual_memory ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.zeus_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.zeus_runtime_state ENABLE ROW LEVEL SECURITY;
+""".strip()
+
+_CONFIG_SKIP_KEYS = {"supabase_url", "supabase_key", "supabase_access_token", "supabase_enabled"}
+_SYNC_LOCK = threading.Lock()
+
+
+def extract_project_ref(supabase_url):
+    """Extracts the project ref slug from https://<ref>.supabase.co."""
+    if not supabase_url:
+        return ""
+    host = urlparse(supabase_url.strip()).netloc
+    return host.split(".")[0] if host else ""
+
+
+def ensure_zeus_schema(access_token, project_ref=None, supabase_url=""):
+    """Creates all 5 isolated `zeus_*` tables via Supabase Management API SQL."""
+    ref = project_ref or extract_project_ref(supabase_url)
+    if not access_token or not ref:
+        return False, "Missing access token or project ref"
+
+    resp = requests.post(
+        f"https://api.supabase.com/v1/projects/{ref}/database/query",
+        headers={
+            "Authorization": f"Bearer {access_token.strip()}",
+            "Content-Type": "application/json",
+        },
+        json={"query": SCHEMA_SQL},
+        timeout=15,
+    )
+    if resp.status_code in (200, 201):
+        return True, "zeus_* schema ready"
+    return False, f"HTTP {resp.status_code}: {resp.text[:200]}"
+
+
+class SupabaseStore:
+    """Lightweight REST client syncing DARK ZEUS state to Supabase `zeus_*` tables."""
+
+    def __init__(self, url=None, api_key=None, access_token=None, enabled=None):
+        cfg = read_local_config()
+        self.url = (url if url is not None else os.environ.get("SUPABASE_URL") or cfg.get("supabase_url", "")).strip().rstrip("/")
+        self.api_key = (api_key if api_key is not None else os.environ.get("SUPABASE_KEY") or os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or cfg.get("supabase_key", "")).strip()
+        self.access_token = (access_token if access_token is not None else os.environ.get("SUPABASE_ACCESS_TOKEN") or cfg.get("supabase_access_token", "")).strip()
+        if enabled is not None:
+            self.enabled = bool(enabled)
+        else:
+            raw_flag = (os.environ.get("SUPABASE_ENABLED") or cfg.get("supabase_enabled", "true")).strip().lower()
+            self.enabled = raw_flag not in ("false", "0", "off", "no")
+
+    def is_configured(self):
+        return bool(self.enabled and self.url and self.api_key)
+
+    def _headers(self, prefer=None):
+        headers = {
+            "apikey": self.api_key,
+            "Content-Type": "application/json",
+        }
+        if not self.api_key.startswith("sb_publishable_"):
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        if prefer:
+            headers["Prefer"] = prefer
+        return headers
+
+    def _rest(self, table):
+        return f"{self.url}/rest/v1/{table}"
+
+    def health_check(self):
+        if not self.is_configured():
+            return False
+        try:
+            r = requests.get(
+                f"{self._rest('zeus_runtime_state')}?select=node_key&limit=1",
+                headers=self._headers(),
+                timeout=6,
+            )
+            return r.status_code == 200
+        except Exception:
+            return False
+
+    # ── Config (`zeus_config`) ───────────────────────────────────────────────
+
+    def pull_config(self):
+        if not self.is_configured():
+            return {}
+        try:
+            r = requests.get(
+                f"{self._rest('zeus_config')}?select=key,value",
+                headers=self._headers(),
+                timeout=8,
+            )
+            if r.status_code == 200:
+                rows = r.json()
+                return {
+                    str(row["key"]): str(row.get("value", ""))
+                    for row in rows
+                    if isinstance(row, dict) and row.get("key")
+                }
+        except Exception:
+            pass
+        return {}
+
+    def push_config(self, cfg_dict):
+        if not self.is_configured() or not isinstance(cfg_dict, dict):
+            return False
+        payload = [
+            {"key": str(k), "value": str(v)}
+            for k, v in cfg_dict.items()
+            if k and k not in _CONFIG_SKIP_KEYS
+        ]
+        if not payload:
+            return True
+        try:
+            r = requests.post(
+                self._rest("zeus_config"),
+                headers=self._headers(prefer="resolution=merge-duplicates,return=minimal"),
+                json=payload,
+                timeout=8,
+            )
+            return r.status_code in (200, 201, 204)
+        except Exception:
+            return False
+
+    # ── Catch History (`zeus_history`) ───────────────────────────────────────
+
+    def pull_history(self, limit=1000):
+        if not self.is_configured():
+            return []
+        try:
+            r = requests.get(
+                f"{self._rest('zeus_history')}?select=event_time,pokemon_name,rarity,image_url,details,bot_source,status,learned_name&order=id.desc&limit={int(limit)}",
+                headers=self._headers(),
+                timeout=10,
+            )
+            if r.status_code == 200:
+                out = []
+                for row in r.json():
+                    item = {
+                        "time": row.get("event_time", ""),
+                        "name": row.get("pokemon_name", "Pokemon"),
+                        "rarity": row.get("rarity", "COMMON"),
+                        "image_url": row.get("image_url", ""),
+                        "details": row.get("details", ""),
+                        "bot_source": row.get("bot_source", "POKETWO"),
+                        "status": row.get("status", "success"),
+                    }
+                    if row.get("learned_name"):
+                        item["learned_name"] = row["learned_name"]
+                    out.append(item)
+                return out
+        except Exception:
+            pass
+        return []
+
+    def push_history_entry(self, entry):
+        if not self.is_configured() or not isinstance(entry, dict):
+            return False
+        row = {
+            "event_time": str(entry.get("time", "")),
+            "pokemon_name": str(entry.get("name", "Pokemon")),
+            "rarity": str(entry.get("rarity", "COMMON")),
+            "image_url": str(entry.get("image_url", "")),
+            "details": str(entry.get("details", "")),
+            "bot_source": str(entry.get("bot_source", "POKETWO")),
+            "status": str(entry.get("status", "success")),
+            "learned_name": str(entry.get("learned_name", "")),
+        }
+        try:
+            r = requests.post(
+                self._rest("zeus_history"),
+                headers=self._headers(prefer="return=minimal"),
+                json=row,
+                timeout=8,
+            )
+            return r.status_code in (200, 201, 204)
+        except Exception:
+            return False
+
+    def push_history_batch(self, entries, batch_size=200):
+        if not self.is_configured() or not entries:
+            return False
+        ok_all = True
+        rows = [
+            {
+                "event_time": str(e.get("time", "")),
+                "pokemon_name": str(e.get("name", "Pokemon")),
+                "rarity": str(e.get("rarity", "COMMON")),
+                "image_url": str(e.get("image_url", "")),
+                "details": str(e.get("details", "")),
+                "bot_source": str(e.get("bot_source", "POKETWO")),
+                "status": str(e.get("status", "success")),
+                "learned_name": str(e.get("learned_name", "")),
+            }
+            for e in entries if isinstance(e, dict)
+        ]
+        for start in range(0, len(rows), batch_size):
+            chunk = rows[start:start + batch_size]
+            try:
+                r = requests.post(
+                    self._rest("zeus_history"),
+                    headers=self._headers(prefer="return=minimal"),
+                    json=chunk,
+                    timeout=15,
+                )
+                if r.status_code not in (200, 201, 204):
+                    ok_all = False
+            except Exception:
+                ok_all = False
+        return ok_all
+
+    def clear_history(self):
+        if not self.is_configured():
+            return False
+        try:
+            r = requests.delete(
+                f"{self._rest('zeus_history')}?id=gt.0",
+                headers=self._headers(),
+                timeout=8,
+            )
+            return r.status_code in (200, 204)
+        except Exception:
+            return False
+
+    # ── Visual Memory (`zeus_visual_memory`) ─────────────────────────────────
+
+    def pull_visual_memory(self):
+        if not self.is_configured():
+            return {}
+        try:
+            r = requests.get(
+                f"{self._rest('zeus_visual_memory')}?select=dhash,pokemon_name",
+                headers=self._headers(),
+                timeout=10,
+            )
+            if r.status_code == 200:
+                return {
+                    str(row["dhash"]): str(row["pokemon_name"])
+                    for row in r.json()
+                    if row.get("dhash") and row.get("pokemon_name")
+                }
+        except Exception:
+            pass
+        return {}
+
+    def push_visual_memory(self, dhash, pokemon_name):
+        if not self.is_configured() or not dhash or not pokemon_name:
+            return False
+        try:
+            r = requests.post(
+                self._rest("zeus_visual_memory"),
+                headers=self._headers(prefer="resolution=merge-duplicates,return=minimal"),
+                json={"dhash": str(dhash), "pokemon_name": str(pokemon_name)},
+                timeout=8,
+            )
+            return r.status_code in (200, 201, 204)
+        except Exception:
+            return False
+
+    # ── Logs (`zeus_logs`) ───────────────────────────────────────────────────
+
+    def pull_logs(self, limit=200):
+        if not self.is_configured():
+            return []
+        try:
+            r = requests.get(
+                f"{self._rest('zeus_logs')}?select=log_time,message,level&order=id.desc&limit={int(limit)}",
+                headers=self._headers(),
+                timeout=8,
+            )
+            if r.status_code == 200:
+                rows = r.json()
+                rows.reverse()
+                return [{"time": row.get("log_time", ""), "msg": row.get("message", "")} for row in rows]
+        except Exception:
+            pass
+        return []
+
+    def push_log(self, log_time, message, level="INFO"):
+        if not self.is_configured() or not message:
+            return False
+        try:
+            r = requests.post(
+                self._rest("zeus_logs"),
+                headers=self._headers(prefer="return=minimal"),
+                json={"log_time": str(log_time), "message": str(message)[:2000], "level": str(level)},
+                timeout=5,
+            )
+            return r.status_code in (200, 201, 204)
+        except Exception:
+            return False
+
+    def clear_logs(self):
+        if not self.is_configured():
+            return False
+        try:
+            r = requests.delete(
+                f"{self._rest('zeus_logs')}?id=gt.0",
+                headers=self._headers(),
+                timeout=8,
+            )
+            return r.status_code in (200, 204)
+        except Exception:
+            return False
+
+    # ── Runtime State (`zeus_runtime_state`) ─────────────────────────────────
+
+    def save_runtime_state(self, node_key, engine_state, last_pokemon="", checkpoint=None):
+        if not self.is_configured():
+            return False
+        try:
+            payload = {
+                "node_key": str(node_key or "default"),
+                "engine_state": str(engine_state or "reset"),
+                "last_pokemon": str(last_pokemon or ""),
+                "checkpoint_json": json.dumps(checkpoint or {}),
+            }
+            r = requests.post(
+                self._rest("zeus_runtime_state"),
+                headers=self._headers(prefer="resolution=merge-duplicates,return=minimal"),
+                json=payload,
+                timeout=6,
+            )
+            return r.status_code in (200, 201, 204)
+        except Exception:
+            return False
+
+    def load_runtime_state(self, node_key="default"):
+        if not self.is_configured():
+            return {}
+        try:
+            r = requests.get(
+                f"{self._rest('zeus_runtime_state')}?node_key=eq.{node_key}&select=node_key,engine_state,last_pokemon,checkpoint_json&limit=1",
+                headers=self._headers(),
+                timeout=6,
+            )
+            if r.status_code == 200 and r.json():
+                return r.json()[0]
+        except Exception:
+            pass
+        return {}
+
+
+def get_supabase_store():
+    """Returns a configured SupabaseStore instance from current env/config."""
+    return SupabaseStore()
+
+
+def run_async_sync(fn, *args, **kwargs):
+    """Fires a non-blocking Supabase sync operation cleanly on a daemon thread."""
+    def _runner():
+        try:
+            with _SYNC_LOCK:
+                fn(*args, **kwargs)
+        except Exception:
+            pass
+
+    threading.Thread(target=_runner, daemon=True).start()
+
+
+def sync_startup_state():
+    """
+    Pulls persisted state from Supabase (`zeus_*`) into local files on boot so crash/restart
+    resumes seamlessly right where DARK ZEUS left off.
+    """
+    store = get_supabase_store()
+    if not store.is_configured():
+        return False
+
+    if store.access_token:
+        ensure_zeus_schema(store.access_token, supabase_url=store.url)
+
+    # 1. Merge remote config + seed local config.txt keys if present (config.txt not required in Supabase mode)
+    from utils import invalidate_remote_config_cache, set_cached_remote_config
+
+    invalidate_remote_config_cache()
+    remote_cfg = {k: v for k, v in store.pull_config().items() if k not in _CONFIG_SKIP_KEYS}
+    local_cfg = {k: v for k, v in read_local_config().items() if k not in _CONFIG_SKIP_KEYS}
+    if remote_cfg:
+        merged = dict(remote_cfg)
+        for k, v in local_cfg.items():
+            if k and (k not in merged or not merged[k]) and v:
+                merged[k] = v
+        for num_key in ("spam_sent_count", "last_balance_check"):
+            try:
+                lv = int(float(local_cfg.get(num_key, "0") or 0))
+                rv = int(float(remote_cfg.get(num_key, "0") or 0))
+                if lv > rv:
+                    merged[num_key] = str(lv)
+            except (ValueError, TypeError):
+                pass
+        set_cached_remote_config(merged)
+        missing_in_remote = {
+            k: v for k, v in merged.items()
+            if k not in _CONFIG_SKIP_KEYS and remote_cfg.get(k) != v
+        }
+        if missing_in_remote:
+            store.push_config(merged)
+    elif local_cfg:
+        set_cached_remote_config(local_cfg)
+        store.push_config(local_cfg)
+
+    # 2. Restore visual memory (`zeus_visual_memory` <-> `learned_pokemon.json`)
+    try:
+        import visual_memory
+        remote_mem = store.pull_visual_memory()
+        local_mem = visual_memory.load_learned_db()
+        if remote_mem:
+            combined = dict(remote_mem)
+            combined.update(local_mem)
+            tmp = visual_memory.DEFAULT_DB_PATH + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(combined, f, indent=2)
+            os.replace(tmp, visual_memory.DEFAULT_DB_PATH)
+        for dh, name in local_mem.items():
+            if dh not in remote_mem:
+                store.push_visual_memory(dh, name)
+    except Exception:
+        pass
+
+    # 3. Restore or seed catch history & runtime logs
+    try:
+        import web_server
+        remote_hist = store.pull_history(limit=1000)
+        if remote_hist and not web_server.STRUCTURED_LOGS:
+            web_server.STRUCTURED_LOGS[:] = remote_hist
+            web_server.save_history()
+        elif web_server.STRUCTURED_LOGS and not remote_hist:
+            store.push_history_batch(list(reversed(web_server.STRUCTURED_LOGS)))
+
+        remote_logs = store.pull_logs(limit=200)
+        if remote_logs:
+            existing_set = {(l.get("time"), l.get("msg")) for l in web_server.LOGS}
+            for item in remote_logs:
+                if (item.get("time"), item.get("msg")) not in existing_set:
+                    web_server.LOGS.append(item)
+            if len(web_server.LOGS) > 1000:
+                web_server.LOGS[:] = web_server.LOGS[-1000:]
+        elif web_server.LOGS:
+            for item in web_server.LOGS[-50:]:
+                store.push_log(item.get("time", ""), item.get("msg", ""), "INFO")
+    except Exception:
+        pass
+
+    try:
+        store.load_runtime_state("default")
+    except Exception:
+        pass
+
+    return True

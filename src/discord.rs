@@ -310,7 +310,7 @@ async fn handle_gateway_message(state: &AppState, msg: &Value) {
             if let Some(info) = confs.remove(channel_id) {
                 if let Some(yes_id) = info.yes_id {
                     click_button(&token, channel_id, &info.message_id, POKETWO_ID, &yes_id, info.flags).await;
-                    send_message(&token, channel_id, "[PROJECT DARK] Target Prompt CONFIRMED").await;
+                    send_message(&token, channel_id, "[DARK ZEUS] Target Prompt CONFIRMED").await;
                 }
             }
             return;
@@ -321,7 +321,7 @@ async fn handle_gateway_message(state: &AppState, msg: &Value) {
             if let Some(info) = confs.remove(channel_id) {
                 if let Some(no_id) = info.no_id {
                     click_button(&token, channel_id, &info.message_id, POKETWO_ID, &no_id, info.flags).await;
-                    send_message(&token, channel_id, "[PROJECT DARK] Target Prompt CANCELED").await;
+                    send_message(&token, channel_id, "[DARK ZEUS] Target Prompt CANCELED").await;
                 }
             }
             return;
@@ -329,7 +329,7 @@ async fn handle_gateway_message(state: &AppState, msg: &Value) {
 
         // Basic status triggers
         if cmd == "ping" {
-            send_message(&token, channel_id, "[PROJECT DARK] Active. Latency: SUCCESS (tokio-gateway)").await;
+            send_message(&token, channel_id, "[DARK ZEUS] Active. Latency: SUCCESS (tokio-gateway)").await;
         }
     }
 

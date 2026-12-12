@@ -1,5 +1,5 @@
 """
-image_renderer.py — Generates dynamic premium glassmorphic cards in Chinese Han / Black Myth Wukong style.
+image_renderer.py — Generates dynamic sleek glassmorphic cards in Chinese Han / Black Myth Wukong style.
 Uses silver, slate, jade and gold color schemes with organic borders and the Sumi-e dragon watermark.
 """
 import os
@@ -19,7 +19,7 @@ BG_GLASS_HIGHLIGHT = (20, 20, 26, 230)
 
 def generate_glass_card(title, lines, output_filename="response.png"):
     """
-    Renders a premium Black Myth Wukong styled card response with dynamic height.
+    Renders a sleek Black Myth Wukong styled card response with dynamic height.
     """
     # 1. Base dimensions with dynamic height calculation
     width = 750
@@ -80,10 +80,22 @@ def generate_glass_card(title, lines, output_filename="response.png"):
             corner_logo = Image.merge("RGBA", (r2, g2, b2, a2))
             overlay.paste(corner_logo, (cx0 + 20, cy0 + 20), corner_logo)
         except Exception as e:
-            print(f"[DARK] Logo rendering error: {e}")
+            print(f"[ZEUS] Logo rendering error: {e}")
 
-    # 5. Load fonts
-    font_names = ["consolab.ttf", "consolas.ttf", "lucon.ttf", "cour.ttf", "arial.ttf"]
+    # 5. Load fonts (Windows + Linux + Termux/Android fallbacks)
+    font_names = [
+        "consolab.ttf",
+        "consolas.ttf",
+        "lucon.ttf",
+        "cour.ttf",
+        "arial.ttf",
+        "DejaVuSansMono.ttf",
+        "DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/system/fonts/DroidSansMono.ttf",
+        "/system/fonts/Roboto-Regular.ttf",
+    ]
     font_title = None
     font_body = None
     font_small = None
@@ -111,7 +123,7 @@ def generate_glass_card(title, lines, output_filename="response.png"):
     try:
         conf = read_config()
         if conf.get("catch_enabled", "true") == "true":
-            draw.text((cx1 - 250, cy0 + 30), "[DARK CATCHER ENGAGED]", fill=ACCENT_GOLD, font=font_small)
+            draw.text((cx1 - 250, cy0 + 30), "[ZEUS CATCHER ENGAGED]", fill=ACCENT_GOLD, font=font_small)
     except Exception:
         pass
 
@@ -130,8 +142,8 @@ def generate_glass_card(title, lines, output_filename="response.png"):
 
     # 7. Footers (Monochrome Wukong styling)
     draw.text((cx0 + 30, cy1 - 25), "developed by rayzien", fill=TEXT_MUTED, font=font_small)
-    # Clearly written: "GET PREMIUM FOR BETTER"
-    draw.text((cx1 - 220, cy1 - 25), "★ GET PREMIUM FOR BETTER", fill=ACCENT_GOLD, font=font_small)
+    # Footer badge
+    draw.text((cx1 - 240, cy1 - 25), "DARK ZEUS - 100% OPEN SOURCE", fill=ACCENT_GOLD, font=font_small)
 
     # Blend and save
     final_img = Image.alpha_composite(base_img, overlay)

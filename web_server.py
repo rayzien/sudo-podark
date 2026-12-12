@@ -1,5 +1,7 @@
 import os
 import json
+import re
+import sys
 import time
 import asyncio
 import threading
@@ -16,6 +18,78 @@ WS_CLIENTS = set()
 LOGS = []
 HISTORY_FILE = os.path.join(BASE_DIR, "history.json")
 _config_lock = threading.Lock()
+CURRENT_ENGINE_STATE = {"state": "reset", "image_url": "", "ts": 0.0}
+ACTIVE_PORT = int(os.environ.get("PORT", 8080))
+PUBLIC_DASHBOARD_URL = ""
+_RENDER_URL_CACHE = {"url": "", "ts": 0.0}
+
+
+def _fetch_render_service_url_live():
+    """Fetches the live public service URL from Render API when RENDER_API_KEY + service info exist."""
+    now = time.time()
+    if _RENDER_URL_CACHE["url"] and now - _RENDER_URL_CACHE["ts"] < 120:
+        return _RENDER_URL_CACHE["url"]
+
+    api_key = os.environ.get("RENDER_API_KEY", "").strip()
+    if not api_key:
+        return ""
+    service_id = os.environ.get("RENDER_SERVICE_ID", "").strip()
+    service_name = os.environ.get("RENDER_SERVICE_NAME", "").strip()
+    headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
+    try:
+        import requests
+        if service_id:
+            r = requests.get(f"https://api.render.com/v1/services/{service_id}", headers=headers, timeout=5)
+            if r.status_code == 200:
+                url = (r.json().get("serviceDetails") or {}).get("url", "").strip().rstrip("/")
+                if url:
+                    _RENDER_URL_CACHE.update({"url": url, "ts": now})
+                    return url
+        if service_name:
+            r = requests.get("https://api.render.com/v1/services?limit=20", headers=headers, timeout=5)
+            if r.status_code == 200:
+                for item in r.json():
+                    svc = item.get("service") if isinstance(item, dict) else item
+                    if isinstance(svc, dict) and svc.get("name") == service_name:
+                        url = (svc.get("serviceDetails") or {}).get("url", "").strip().rstrip("/")
+                        if url:
+                            _RENDER_URL_CACHE.update({"url": url, "ts": now})
+                            return url
+    except Exception:
+        pass
+    return ""
+
+
+def get_dashboard_url(config=None):
+    """Resolves the live Render / public / tunnel / local dashboard URL in real time."""
+    cfg = config if isinstance(config, dict) else read_config()
+    for env_key in ("RENDER_EXTERNAL_URL", "DASHBOARD_URL", "PUBLIC_URL"):
+        val = os.environ.get(env_key, "").strip().rstrip("/")
+        if val:
+            return val
+    render_host = os.environ.get("RENDER_EXTERNAL_HOSTNAME", "").strip()
+    if render_host:
+        return f"https://{render_host.rstrip('/')}"
+    live_render = _fetch_render_service_url_live()
+    if live_render:
+        return live_render
+    if PUBLIC_DASHBOARD_URL:
+        return PUBLIC_DASHBOARD_URL
+    cfg_url = str(cfg.get("dashboard_url", "") or "").strip().rstrip("/")
+    if cfg_url:
+        return cfg_url
+    try:
+        import requests
+        ng = requests.get("http://127.0.0.1:4040/api/tunnels", timeout=0.4)
+        if ng.status_code == 200:
+            for tun in ng.json().get("tunnels", []):
+                pub = (tun.get("public_url") or "").strip().rstrip("/")
+                if pub.startswith("https://"):
+                    return pub
+    except Exception:
+        pass
+    port = ACTIVE_PORT or int(os.environ.get("PORT", 8080))
+    return f"http://localhost:{port}"
 
 def load_history():
     if os.path.exists(HISTORY_FILE):
@@ -49,6 +123,10 @@ def save_history():
 STRUCTURED_LOGS = load_history()
 
 _loop = None
+_log_tls = threading.local()
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_RECENT_MANUAL_LOGS = []
+_TERMINAL_SYNC_INSTALLED = False
 
 def get_sf_time_str():
     from datetime import datetime, timezone, timedelta
@@ -56,18 +134,93 @@ def get_sf_time_str():
     sf_time = now_utc - timedelta(hours=8)
     return sf_time.strftime("%H:%M:%S")
 
-def add_log(msg):
-    """Append a log entry and broadcast to all connected WebSocket clients."""
-    global _loop
-    t_str = get_sf_time_str()
-    log_entry = {"time": t_str, "msg": msg}
-    LOGS.append(log_entry)
-    if len(LOGS) > 500:
-        LOGS.pop(0)
-    
-    _broadcast(json.dumps({"type": "log", "data": log_entry}))
+def _sync_supabase(method_name, *args):
+    try:
+        import supabase
+        store = supabase.get_supabase_store()
+        if store.is_configured():
+            fn = getattr(store, method_name, None)
+            if fn:
+                supabase.run_async_sync(fn, *args)
+    except Exception:
+        pass
 
-def add_log_structured(name, rarity, image_url="", details="", bot_source="POKETWO", status="success"):
+def add_log(msg, sync_remote=True):
+    """Append a log entry and broadcast to all connected WebSocket clients."""
+    clean_msg = _ANSI_RE.sub("", str(msg or "")).rstrip("\r\n")
+    if not clean_msg:
+        return
+    t_str = get_sf_time_str()
+    log_entry = {"time": t_str, "msg": clean_msg}
+    LOGS.append(log_entry)
+    if len(LOGS) > 1000:
+        LOGS.pop(0)
+
+    _RECENT_MANUAL_LOGS.append((time.time(), clean_msg))
+    if len(_RECENT_MANUAL_LOGS) > 40:
+        _RECENT_MANUAL_LOGS.pop(0)
+
+    _broadcast(json.dumps({"type": "log", "data": log_entry}))
+    if sync_remote:
+        level = "ERROR" if any(k in clean_msg.upper() for k in ("ERROR", "FAIL", "CRASH", "ALERT")) else "INFO"
+        _sync_supabase("push_log", t_str, clean_msg, level)
+
+def clear_logs():
+    global LOGS
+    LOGS = []
+    _broadcast(json.dumps({"type": "logs_cleared"}))
+    _sync_supabase("clear_logs")
+
+class _TerminalTeeStream:
+    """Mirrors stdout/stderr terminal output cleanly into the live Web UI log stream."""
+
+    def __init__(self, wrapped):
+        self._wrapped = wrapped
+        self._buf = ""
+
+    def write(self, data):
+        if self._wrapped:
+            self._wrapped.write(data)
+        if not data or getattr(_log_tls, "in_emit", False):
+            return len(data) if data else 0
+        self._buf += str(data)
+        while "\n" in self._buf:
+            line, self._buf = self._buf.split("\n", 1)
+            clean = _ANSI_RE.sub("", line).strip()
+            if not clean:
+                continue
+            now = time.time()
+            if any((now - ts) < 1.0 and msg == clean for ts, msg in _RECENT_MANUAL_LOGS[-15:]):
+                continue
+            _log_tls.in_emit = True
+            try:
+                add_log(clean, sync_remote=True)
+            finally:
+                _log_tls.in_emit = False
+        return len(data)
+
+    def flush(self):
+        if self._wrapped:
+            self._wrapped.flush()
+
+    def isatty(self):
+        return bool(self._wrapped and getattr(self._wrapped, "isatty", lambda: False)())
+
+    def __getattr__(self, item):
+        return getattr(self._wrapped, item)
+
+def install_terminal_sync():
+    """Installs stdout/stderr tee so real terminal output syncs seamlessly with logs.html."""
+    global _TERMINAL_SYNC_INSTALLED
+    if _TERMINAL_SYNC_INSTALLED:
+        return
+    if not isinstance(sys.stdout, _TerminalTeeStream):
+        sys.stdout = _TerminalTeeStream(sys.stdout)
+    if not isinstance(sys.stderr, _TerminalTeeStream):
+        sys.stderr = _TerminalTeeStream(sys.stderr)
+    _TERMINAL_SYNC_INSTALLED = True
+
+def add_log_structured(name, rarity, image_url="", details="", bot_source="POKETWO", status="success", learned_name=""):
     """Log a structured Pokétwo catch event and broadcast to clients."""
     t_str = get_sf_time_str()
     log_entry = {
@@ -79,21 +232,28 @@ def add_log_structured(name, rarity, image_url="", details="", bot_source="POKET
         "bot_source": bot_source,
         "status": status
     }
+    if learned_name:
+        log_entry["learned_name"] = learned_name
     STRUCTURED_LOGS.insert(0, log_entry) # Put new ones at the top
     if len(STRUCTURED_LOGS) > 1000:
         STRUCTURED_LOGS.pop()
         
     save_history()
+    _sync_supabase("push_history_entry", log_entry)
     _broadcast(json.dumps({"type": "structured_log", "data": log_entry}))
 
 def clear_history():
     global STRUCTURED_LOGS
     STRUCTURED_LOGS = []
     save_history()
+    _sync_supabase("clear_history")
     _broadcast(json.dumps({"type": "history_cleared"}))
 
 def broadcast_engine_state(state, image_url=""):
-    """Broadcast engine state to UI (detected, catch_sent, caught)"""
+    """Broadcast engine state to UI (detected, identified, catch_sent, caught, missed, reset)."""
+    global CURRENT_ENGINE_STATE
+    CURRENT_ENGINE_STATE = {"state": state, "image_url": image_url, "ts": time.time()}
+    _sync_supabase("save_runtime_state", "default", state, image_url or "", CURRENT_ENGINE_STATE)
     _broadcast(json.dumps({"type": "engine_state", "data": state, "image_url": image_url}))
 
 def broadcast_balance(coins):
@@ -125,17 +285,17 @@ async def _async_broadcast(message):
     if disconnected:
         WS_CLIENTS -= disconnected
 
+_SUPABASE_ENV_ONLY_KEYS = {"supabase_url", "supabase_key", "supabase_access_token", "supabase_enabled"}
+
+
 def write_config(config_dict):
-    """Save the updated configuration config back to file.
+    """Save the updated configuration via utils (Supabase zeus_config when .env active, else config.txt).
     NOTE: Callers must hold _config_lock before calling this."""
-    config_path = os.path.join(BASE_DIR, "config.txt")
-    try:
-        with open(config_path, "w", encoding="utf-8") as f:
-            for k, v in config_dict.items():
-                f.write(f"{k}={v}\n")
-    except Exception as e:
-        print(f"[PROJECT DARK] [ERROR] Config write error: {e}")
-        add_log(f"Config write error: {e}")
+    from utils import write_config as _utils_write_config, read_config as _utils_read_config
+
+    sanitized = {k: v for k, v in (config_dict or {}).items() if k not in _SUPABASE_ENV_ONLY_KEYS}
+    _utils_write_config(sanitized)
+    _broadcast(json.dumps({"type": "config", "data": _utils_read_config()}))
 
 # ── Watchdog — Monitor config.txt ────────────────────────────────────────────
 
@@ -174,14 +334,19 @@ async def ws_handler(request):
     await ws.prepare(request)
     
     WS_CLIENTS.add(ws)
-    add_log("Dashboard client connected. developed by rayzien (v4.0.0)")
-    add_log("⭐ Support the developer by checking out Premium! (/pages/premium.html)")
+    add_log("Dashboard client connected. developed by rayzien (DARK ZEUS)")
     try:
         config = read_config()
         await ws.send_json({"type": "config", "data": config})
-        await ws.send_json({"type": "logs", "data": LOGS[-50:]})
+        await ws.send_json({"type": "logs", "data": LOGS[-200:]})
         await ws.send_json({"type": "structured_logs", "data": STRUCTURED_LOGS})
         await ws.send_json({"type": "balance_update", "data": config.get("pokecoins_balance", "0")})
+        if CURRENT_ENGINE_STATE.get("state") not in ("reset", "") and time.time() - CURRENT_ENGINE_STATE.get("ts", 0.0) < 20.0:
+            await ws.send_json({
+                "type": "engine_state",
+                "data": CURRENT_ENGINE_STATE["state"],
+                "image_url": CURRENT_ENGINE_STATE.get("image_url", ""),
+            })
 
         async for msg in ws:
             if msg.type == web.WSMsgType.TEXT:
@@ -262,7 +427,56 @@ async def handle_post_config(request):
         return web.json_response({"error": str(e)}, status=500)
 
 async def handle_get_logs(request):
-    return web.json_response(LOGS[-50:])
+    return web.json_response(LOGS[-200:])
+
+async def handle_clear_logs(request):
+    clear_logs()
+    return web.json_response({"status": "cleared"})
+
+async def handle_health(request):
+    return web.json_response({
+        "status": "ok",
+        "project": os.getenv("PROJECT_NAME", "DARK ZEUS"),
+        "port": ACTIVE_PORT,
+        "dashboard_url": get_dashboard_url(),
+    })
+
+async def handle_get_commands(request):
+    try:
+        import commands
+        return web.json_response(commands.get_command_tracker(limit=50))
+    except Exception:
+        return web.json_response([])
+
+async def handle_get_history(request):
+    return web.json_response(STRUCTURED_LOGS)
+
+async def handle_interact_click(request):
+    try:
+        data = await request.json()
+        from interaction_handler import click_button
+        result = click_button(
+            data.get("channel_id", ""),
+            data.get("message_id", ""),
+            data.get("button_label", ""),
+            data.get("custom_id", ""),
+        )
+        return web.json_response(result)
+    except Exception as e:
+        return web.json_response({"success": False, "error": str(e)}, status=500)
+
+async def handle_interact_react(request):
+    try:
+        data = await request.json()
+        from interaction_handler import react_to_message
+        result = react_to_message(
+            data.get("channel_id", ""),
+            data.get("message_id", ""),
+            data.get("emoji", ""),
+        )
+        return web.json_response(result)
+    except Exception as e:
+        return web.json_response({"success": False, "error": str(e)}, status=500)
 
 async def handle_discord_me(request):
     token = request.query.get("token", "")
@@ -324,12 +538,21 @@ async def handle_discord_channels(request):
     except Exception as e:
         return web.json_response({"error": str(e)})
 
+ALLOWED_PAGES = {
+    'index.html', 'history.html', 'settings.html', 'profiles.html',
+    'interact.html', 'logs.html', 'about.html'
+}
+
 async def handle_root_file(request):
-    """Serve safe root-level static files (images, favicon)."""
+    """Serve safe root-level static files (images, favicon) and direct page aliases."""
     name = request.match_info.get('name', '')
     allowed = {'logo.png', 'favicon.ico', 'response.png', 'pokemon.txt'}
     if name in allowed:
         fpath = os.path.join(BASE_DIR, name)
+        if os.path.exists(fpath):
+            return web.FileResponse(fpath)
+    if name in ALLOWED_PAGES:
+        fpath = os.path.join(BASE_DIR, 'pages', name)
         if os.path.exists(fpath):
             return web.FileResponse(fpath)
     raise web.HTTPNotFound()
@@ -338,6 +561,12 @@ async def handle_root_file(request):
 
 @web.middleware
 async def cors_middleware(request, handler):
+    global PUBLIC_DASHBOARD_URL
+    host = request.headers.get("X-Forwarded-Host") or request.headers.get("Host") or ""
+    if host and not host.startswith(("127.0.0.1", "localhost", "0.0.0.0")):
+        proto = (request.headers.get("X-Forwarded-Proto") or request.scheme or "https").split(",")[0].strip()
+        PUBLIC_DASHBOARD_URL = f"{proto}://{host.split(',')[0].strip()}".rstrip("/")
+
     if request.method == 'OPTIONS':
         response = web.Response(status=200)
         response.headers['Access-Control-Allow-Origin'] = '*'
@@ -351,23 +580,24 @@ async def cors_middleware(request, handler):
 
 # ── Start Everything (Single Port) ───────────────────────────────────────────
 
-def start_server(port=8080, open_browser=True):
-    """Start unified HTTP + WebSocket server on a single port using aiohttp."""
-    global _loop
-
-    # 1. Start watchdog
-    _start_watchdog()
-
-    # 2. Build aiohttp app
+def build_app():
+    """Builds and configures the aiohttp HTTP + WebSocket application."""
     app = web.Application(middlewares=[cors_middleware])
 
     # WebSocket endpoint
     app.router.add_get('/ws', ws_handler)
 
     # API endpoints
+    app.router.add_get('/health', handle_health)
+    app.router.add_get('/api/health', handle_health)
+    app.router.add_get('/api/commands', handle_get_commands)
     app.router.add_get('/api/config', handle_get_config)
     app.router.add_post('/api/config', handle_post_config)
     app.router.add_get('/api/logs', handle_get_logs)
+    app.router.add_post('/api/logs/clear', handle_clear_logs)
+    app.router.add_get('/api/history', handle_get_history)
+    app.router.add_post('/api/interact/click', handle_interact_click)
+    app.router.add_post('/api/interact/react', handle_interact_react)
     app.router.add_get('/api/discord/me', handle_discord_me)
     app.router.add_get('/api/discord/user', handle_discord_user)
     app.router.add_get('/api/discord/guilds', handle_discord_guilds)
@@ -383,8 +613,21 @@ def start_server(port=8080, open_browser=True):
         if os.path.isdir(dir_path):
             app.router.add_static(f'/{subdir}', dir_path)
 
-    # Root-level static files (logo, favicon, etc.) — must be LAST
+    # Root-level static files and page aliases — must be LAST
     app.router.add_get('/{name}', handle_root_file)
+    return app
+
+
+def start_server(port=8080, open_browser=True):
+    """Start unified HTTP + WebSocket server on a single port using aiohttp."""
+    global _loop, ACTIVE_PORT
+    ACTIVE_PORT = int(port or 8080)
+
+    # 1. Start watchdog
+    _start_watchdog()
+
+    # 2. Build aiohttp app
+    app = build_app()
 
     # 3. Run server in background thread
     async def run():
@@ -394,6 +637,7 @@ def start_server(port=8080, open_browser=True):
         await runner.setup()
         site = web.TCPSite(runner, "0.0.0.0", port)
         await site.start()
+        print(f"[DARK ZEUS] Dashboard live at http://localhost:{port}")
         add_log(f"Dashboard live at http://localhost:{port}")
         add_log(f"WebSocket available at ws://localhost:{port}/ws")
         await asyncio.Future()  # Run forever
@@ -404,6 +648,7 @@ def start_server(port=8080, open_browser=True):
                 asyncio.run(run())
                 break
             except Exception as e:
+                print(f"[DARK ZEUS] Server start failed (attempt {attempt+1}/10): {e}")
                 add_log(f"Server start failed (attempt {attempt+1}/10): {e}. Retrying in 2s...")
                 time.sleep(2)
 
@@ -412,5 +657,8 @@ def start_server(port=8080, open_browser=True):
     # 4. Open browser
     if open_browser:
         time.sleep(0.5)
-        webbrowser.open(f"http://localhost:{port}")
-        add_log("Browser opened automatically.")
+        try:
+            webbrowser.open(f"http://localhost:{port}")
+            add_log("Browser opened automatically.")
+        except Exception as e:
+            add_log(f"Browser auto-open skipped: {e}")

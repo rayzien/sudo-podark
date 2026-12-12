@@ -1,5 +1,5 @@
 """
-commands/channel_commands.py — Channel Authorization (.allow / .block) Handler for Project Dark
+commands/channel_commands.py — Channel Authorization (.allow / .block) Handler for Dark Zeus
 """
 from utils import read_config, write_config
 
@@ -18,11 +18,10 @@ def handle_allow(bot, token, channel_id, args, state, update_state_func):
     
     if target not in chans:
         chans.append(target)
-        new_chans_str = ", ".join(chans)
+        new_chans_str = ",".join(chans)
         
-        # Update node state and config.txt
+        # Update node state and config.txt for this account without overwriting multi-account keys
         update_state_func(token, {"pokemon_channel": new_chans_str})
-        write_config({"pokemon_channel": new_chans_str})
         
         lines = [
             f"Allowed Channel: {target}",
@@ -56,11 +55,10 @@ def handle_block(bot, token, channel_id, args, state, update_state_func):
     
     if target in chans:
         chans.remove(target)
-        new_chans_str = ", ".join(chans)
+        new_chans_str = ",".join(chans)
         
-        # Update node state and config.txt
+        # Update node state and config.txt for this account without overwriting multi-account keys
         update_state_func(token, {"pokemon_channel": new_chans_str})
-        write_config({"pokemon_channel": new_chans_str})
         
         lines = [
             f"Blocked Channel: {target}",

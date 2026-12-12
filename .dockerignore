@@ -3,11 +3,13 @@ node_modules/
 .git/
 .venv/
 __pycache__/
-*.onnx
+*.pyc
 Cargo.lock
 Cargo.toml
 src/
 uv.lock
 *.md
+*.log
+tmp_*
 .gitignore
 .env

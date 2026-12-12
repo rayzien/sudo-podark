@@ -3,15 +3,17 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>PROJECT DARK v4.0.0 — About Pokédex</title>
+    <title>DARK ZEUS</title>
     <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Space+Grotesk:wght@300;400;700&family=Playfair+Display:ital,wght@0,400;0,900;1,400&display=swap" rel="stylesheet">
+    <link rel="icon" type="image/x-icon" href="/favicon.ico">
+    <link rel="icon" type="image/png" href="/assets/favicon.png">
     <link rel="stylesheet" href="/common/style.css">
 </head>
 <body>
 
     <!-- PAGE LOADER -->
     <div id="loader">
-        <div class="loader-logo">PROJECT DARK</div>
+        <div class="loader-logo">DARK ZEUS</div>
         <div class="loader-bar-wrap"><div class="loader-bar"></div></div>
     </div>
 
@@ -25,7 +27,7 @@
     <div class="vignette"></div>
 
     <!-- WATERMARK -->
-    <div id="wm">PROJECT DARK</div>
+    <div id="wm">DARK ZEUS</div>
 
     <!-- NOTIFICATION TOAST -->
     <div id="notif-toast">
@@ -42,56 +44,56 @@
 
     <!-- ═══ ABOUT SECTION ═══ -->
     <section id="hero">
-        <p class="hero-eyebrow">◈ Information — Author</p>
-        <h1 class="hero-h1">PROJECT<br><em>DARK</em></h1>
+        <p class="hero-eyebrow">◈ Information — 100% Open Source &amp; Author</p>
+        <h1 class="hero-h1">DARK<br><em>ZEUS</em></h1>
         
         <div class="cards" style="margin-top:40px;">
             <div class="card" style="grid-column: 1 / -1;">
                 <div class="card-num">INFO_01</div>
                 <div class="card-icon">◈</div>
-                <h3>About PROJECT DARK <span style="font-family:'Space Grotesk'; font-size:12px; color:var(--c1);">v4.0.0</span></h3>
-                <p style="margin-bottom:20px;">Next-Generation Pokémon Selfbot Control Engine</p>
+                <h3>About DARK ZEUS <span style="font-family:'Space Grotesk'; font-size:12px; color:var(--c1);">v4.0.0 • 100% OPEN SOURCE (MIT)</span></h3>
+                <p style="margin-bottom:16px;">100% Open-Source Next-Generation Pokémon Selfbot Control Engine (<code>darkZeus</code>)</p>
                 
-                <div style="font-family:'Space Grotesk'; font-size:14px; color:rgba(255,255,255,0.7); line-height:1.6; margin-bottom:20px;">
-                    PROJECT DARK is an advanced web-driven selfbot control panel designed for research and educational purposes. Created, engineered, and maintained exclusively by <strong style="color:var(--c1);">rayzien</strong>.
+                <div style="font-family:'Space Grotesk'; font-size:14px; color:rgba(255,255,255,0.78); line-height:1.65; margin-bottom:20px;">
+                    DARK ZEUS (<a href="https://github.com/rayzien/darkZeus" target="_blank" rel="noopener" style="color:var(--c2); text-decoration:underline;">github.com/rayzien/darkZeus</a>) is a <strong>100% open-source</strong> (MIT Licensed) automation framework and web controller designed for research and educational use. Created, engineered, and maintained by <strong style="color:var(--c1);">rayzien</strong>.
                 </div>
 
+                <blockquote style="border-left:3px solid var(--c2); padding:12px 16px; margin-bottom:22px; background:rgba(255,204,0,0.06); border-radius:0 6px 6px 0; font-family:'Space Grotesk'; font-size:13px; color:rgba(255,255,255,0.86); line-height:1.6;">
+                    “Thanks to 14-year-old me for the idea.”
+                    <span style="display:block; margin-top:4px; font-size:11px; color:var(--c2); font-weight:700;">— rayzien</span>
+                </blockquote>
+
                 <div style="border-left:2px solid var(--c1); padding-left:15px; margin-bottom:20px;">
-                    <div style="font-family:'Space Grotesk'; font-weight:700; color:var(--c1); margin-bottom:5px;">A-Z Feature List</div>
-                    <ul style="font-size:12px; color:rgba(255,255,255,0.7); margin-left: 20px; line-height:1.6; margin-bottom: 20px;">
-                        <li><strong>Acquisitions Gallery:</strong> View caught Pokémon cover cards instantly.</li>
-                        <li><strong>Auto-Spammer (Spawn Trigger):</strong> Periodically send automated text messages to trigger spawns.</li>
-                        <li><strong>Cloud-Native Deployment:</strong> 1-Click deploy on Render with Docker support.</li>
-                        <li><strong>Embedded AI Vision:</strong> Zero-latency local ONNX image classification without cloud dependencies.</li>
-                        <li><strong>Floating Navigation:</strong> Roman numeral bubbles to slide between panels.</li>
-                        <li><strong>Hint Fallback Mode:</strong> Triggers built-in solver if AI fails.</li>
-                        <li><strong>Multi-Channel Integrations:</strong> Cross-platform capability (Premium).</li>
-                        <li><strong>Real-Time Progress Flow:</strong> Visual stepper (Detected -> Sent Catch -> Caught).</li>
-                        <li><strong>System Control Panel:</strong> Glassmorphic dashboard styled in deep space hues.</li>
-                        <li><strong>Ultra-Fast Cooldowns:</strong> Simulate human typing (Premium).</li>
+                    <div style="font-family:'Space Grotesk'; font-weight:700; color:var(--c1); margin-bottom:5px;">Open-Source Feature Architecture</div>
+                    <ul style="font-size:12px; color:rgba(255,255,255,0.72); margin-left: 20px; line-height:1.7; margin-bottom: 20px;">
+                        <li><strong>100% Open Source &amp; Auto-Bootstrap:</strong> Running <code>python main.py</code> sets up its own <code>.venv</code>, Termux-compatible packages, and starter <code>config.txt</code> automatically.</li>
+                        <li><strong>Dual AI Vision + Visual Memory:</strong> Uses local PyTorch (<code>skshmjn/Pokemon-classifier-gen9-1025</code>, Gen 1–9) on desktop PCs, lightweight ONNX on deployment/Termux, and persistent visual memory so missed/fled spawns are caught next time.</li>
+                        <li><strong>Unified Profiles &amp; Discord PFP Sync:</strong> Select target servers/channels once inside <em>Profiles</em> for both catching &amp; spamming, complete with live Discord avatar loading.</li>
+                        <li><strong>Always-On Supervisor &amp; Fixed 6h Balance Sync:</strong> Automatically restarts crashed workers, reconnects gateways, halts on captchas, and syncs Pokécoins once every 6 hours.</li>
+                        <li><strong>Real-Time Animated HP Stepper &amp; Gallery:</strong> Synced WebSocket progress gate (<code>Detected -&gt; Sent Catch -&gt; Caught</code>) plus live-updating Caught History.</li>
+                        <li><strong>Discord Text Commands:</strong> <code>.help</code>, <code>.prefix</code>, <code>.say</code>, <code>.custom &lt;msg&gt; [count]</code>, <code>.status history last &lt;count&gt;</code>, <code>.set cid</code>, <code>.hftoken</code>, <code>.dark</code>, and <code>.stop</code>.</li>
                     </ul>
                 </div>
 
                 <div style="border-left:2px solid var(--c1); padding-left:15px; margin-bottom:20px;">
-                    <div style="font-family:'Space Grotesk'; font-weight:700; color:var(--c1); margin-bottom:5px;">How to Use</div>
-                    <ol style="font-size:12px; color:rgba(255,255,255,0.7); margin-left: 20px; line-height:1.6;">
-                        <li><strong>Configure Tokens:</strong> Navigate to the <em>Settings</em> tab and fill in your Discord Token and HuggingFace API Token (if using cloud AI).</li>
-                        <li><strong>Set the Channel:</strong> Open <em>config.txt</em> or use the web interface to define your target <code>pokemon_channel</code> where the bot will operate.</li>
-                        <li><strong>Enable Features:</strong> Toggle <em>Catch Engine</em> and <em>Image Catching</em> in the main interface to start autonomous hunting.</li>
-                        <li><strong>Spammer (Optional):</strong> If you want to force spawns, enable the Spammer and adjust the interval delay.</li>
-                        <li><strong>Deployment:</strong> For 24/7 hosting, commit your updated <code>config.txt</code> to a private GitHub repo and use the 1-Click Deploy on Render.</li>
+                    <div style="font-family:'Space Grotesk'; font-weight:700; color:var(--c1); margin-bottom:5px;">Quick Start Guide</div>
+                    <ol style="font-size:12px; color:rgba(255,255,255,0.72); margin-left: 20px; line-height:1.7;">
+                        <li><strong>Launch Once:</strong> Run <code>python main.py</code> (automatically installs dependencies and starts the dashboard on port <code>8080</code>).</li>
+                        <li><strong>Set Account &amp; Channels in Profiles:</strong> Open the <em>Profiles</em> tab to enter your Discord token (loads your Discord PFP live) and pick your target servers/channels once for catching &amp; spamming.</li>
+                        <li><strong>Control Everything Live:</strong> Toggle catching, image classification, auto-spammer delays, and inspect real-time logs or Caught History from the dashboard or Discord commands.</li>
+                        <li><strong>Deploy Anywhere:</strong> Works on Windows/macOS/Linux, Android Termux, and Docker / Render cloud deployments.</li>
                     </ol>
                 </div>
 
                 <div style="border-left:2px solid var(--c2); padding-left:15px; margin-bottom:20px;">
-                    <div style="font-family:'Space Grotesk'; font-weight:700; color:var(--c2); margin-bottom:5px;">Research Disclaimer</div>
-                    <p style="font-size:12px; color:rgba(255,255,255,0.5);">
-                        This program is distributed solely for testing API thresholds, automated UI interaction mechanics, and image recognition patterns. We are not responsible for any misuse, account bans, rules violations, or damages arising from the use of this software. Run completely at your own discretion.
+                    <div style="font-family:'Space Grotesk'; font-weight:700; color:var(--c2); margin-bottom:5px;">Research &amp; Open-Source License</div>
+                    <p style="font-size:12px; color:rgba(255,255,255,0.55); line-height:1.6;">
+                        Released as 100% open source under the MIT License solely for academic study, computer vision experiments, WebSocket architecture research, and educational demonstration. Never commit your private <code>config.txt</code> tokens to public repositories.
                     </p>
                 </div>
 
-                <div style="text-align:center; margin-top:30px; font-size:10px; color:rgba(255,255,255,0.3); border-top:1px solid rgba(255,255,255,0.1); padding-top:20px;">
-                    © 2026 PROJECT DARK v4.0.0 • developed by rayzien • All rights reserved
+                <div style="text-align:center; margin-top:30px; font-size:10px; color:rgba(255,255,255,0.35); border-top:1px solid rgba(255,255,255,0.1); padding-top:20px;">
+                    © 2026 DARK ZEUS v4.0.0 (`sudozeus`) • 100% Open Source (MIT) • developed by rayzien
                 </div>
             </div>
         </div>
@@ -100,16 +102,16 @@
     <!-- FOOTER -->
     <footer>
         <div class="footer-top">
-            <div class="footer-logo">PROJECT DARK</div>
+            <div class="footer-logo">DARK ZEUS</div>
             <ul class="footer-links">
                 <li><a href="/pages/index.html">◈ Home</a></li>
                 <li><a href="/pages/settings.html">⬡ Settings</a></li>
-                <li><a href="/pages/premium.html">◉ Premium</a></li>
+                <li><a href="/pages/profiles.html">◇ Profiles</a></li>
                 <li><a href="/pages/about.html">◎ About</a></li>
             </ul>
         </div>
         <div class="footer-bottom">
-            <p class="footer-copy">© 2025 PROJECT DARK — dev by rayzien (v4.0.0)</p>
+            <p class="footer-copy">© 2025 DARK ZEUS — dev by rayzien (v4.0.0)</p>
             <p class="footer-copy" id="bgCredit">Background: Engine Base</p>
         </div>
     </footer>

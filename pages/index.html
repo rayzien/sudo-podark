@@ -3,8 +3,10 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>PROJECT DARK v4.0.0 — Home</title>
+    <title>DARK ZEUS</title>
     <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Space+Grotesk:wght@300;400;700&family=Playfair+Display:ital,wght@0,400;0,900;1,400&display=swap" rel="stylesheet">
+    <link rel="icon" type="image/x-icon" href="/favicon.ico">
+    <link rel="icon" type="image/png" href="/assets/favicon.png">
     <link rel="stylesheet" href="/common/style.css">
     <style>
         body { overflow: hidden; } /* Disable scroll on homepage */
@@ -14,7 +16,7 @@
 
     <!-- PAGE LOADER -->
     <div id="loader">
-        <div class="loader-logo">PROJECT DARK</div>
+        <div class="loader-logo">DARK ZEUS</div>
         <div class="loader-bar-wrap">
             <div class="loader-bar"></div>
         </div>
@@ -33,13 +35,13 @@
     <div class="vignette"></div>
 
     <!-- WATERMARK -->
-    <div id="wm">PROJECT DARK</div>
+    <div id="wm">DARK ZEUS</div>
 
     <!-- NOTIFICATION TOAST -->
     <div id="notif-toast">
         <button class="notif-close" onclick="closeToast()">✕</button>
         <div class="notif-title" id="nt-title">SYSTEM</div>
-        <div class="notif-body" id="nt-body">Welcome to Project Dark.</div>
+        <div class="notif-body" id="nt-body">Welcome to Dark Zeus.</div>
     </div>
 
     <!-- Header Placeholder -->
@@ -72,22 +74,24 @@
                 <div class="card-icon">◈</div>
                 <h3>HP Stepper / Real-Time Gate</h3>
                 
-                <div class="flow-container" style="margin-top:20px; margin-bottom:20px;">
-                    <div class="hp-bar-outer" style="background:rgba(255,255,255,0.1); height:4px; width:100%; position:relative;">
-                        <div class="hp-bar-inner" id="flow-bar" style="background:var(--c1); height:100%; width:0%; transition:width 0.5s;"></div>
+                <div class="flow-container">
+                    <div class="flow-track-wrap">
+                        <div class="hp-bar-outer">
+                            <div class="hp-bar-inner" id="flow-bar"></div>
+                        </div>
+                        <div class="hp-stepper-nodes">
+                            <div class="flow-node-wrapper" id="flow-node-1" title="Detected"><span class="flow-node-core"></span></div>
+                            <div class="flow-node-wrapper" id="flow-node-2" title="Sent Catch"><span class="flow-node-core"></span></div>
+                            <div class="flow-node-wrapper" id="flow-node-3" title="Caught"><span class="flow-node-core"></span></div>
+                        </div>
                     </div>
-                    <div class="hp-stepper-nodes" style="display:flex; justify-content:space-between; margin-top:-10px;">
-                        <div class="flow-node-wrapper" id="flow-node-1" style="width:16px; height:16px; background:var(--c3); border-radius:50%;"></div>
-                        <div class="flow-node-wrapper" id="flow-node-2" style="width:16px; height:16px; background:rgba(255,255,255,0.2); border-radius:50%;"></div>
-                        <div class="flow-node-wrapper" id="flow-node-3" style="width:16px; height:16px; background:rgba(255,255,255,0.2); border-radius:50%;"></div>
-                    </div>
-                    <div style="display:flex; justify-content:space-between; margin-top:5px; font-family:'Space Grotesk'; font-size:11px; color:rgba(255,255,255,0.5);">
-                        <span>Detected</span>
-                        <span>Sent Catch</span>
-                        <span>Caught</span>
+                    <div class="flow-labels">
+                        <span id="flow-label-1">Detected</span>
+                        <span id="flow-label-2">Sent Catch</span>
+                        <span id="flow-label-3">Caught</span>
                     </div>
                 </div>
-                <p id="flow-details" style="color:var(--c2); font-weight:700;">Awaiting Discord Gate Events...</p>
+                <p id="flow-details" class="flow-details">Awaiting Discord Gate Events...</p>
             </div>
 
             <!-- Metrics -->
@@ -120,12 +124,13 @@
             <!-- Pokecoins Vault -->
             <div class="card">
                 <div class="card-num">VAULT</div>
-                <div class="card-icon">🪙</div>
+                <div class="card-icon"><img src="/assets/pokecoin.png" alt="Pokécoin" class="pokecoin-icon"></div>
                 <h3 style="color:#ffd700;">POKÉCOINS BALANCE</h3>
-                <p style="color:rgba(255,255,255,0.5); font-size:12px; margin-bottom:5px;">Auto-synced every 5 hours via Pokétwo</p>
-                <div style="display:flex; align-items:baseline; margin-top:10px;">
+                <p style="color:rgba(255,255,255,0.5); font-size:12px; margin-bottom:5px;">Auto-synced every 6 hours via Pokétwo</p>
+                <div style="display:flex; align-items:center; margin-top:10px;">
                     <div id="metric-pokecoins" style="font-family:'Bebas Neue'; font-size:48px; color:#ffd700; text-shadow:0 0 15px rgba(255,215,0,0.3);">0</div>
-                    <span style="font-size:14px; font-weight:700; color:rgba(255,255,255,0.7); margin-left:8px;">POKÉCOINS</span>
+                    <img src="/assets/pokecoin.png" alt="Pokécoin" class="pokecoin-inline">
+                    <span style="font-size:14px; font-weight:700; color:rgba(255,255,255,0.7); margin-left:6px;">POKÉCOINS</span>
                 </div>
             </div>
         </div>
@@ -134,16 +139,16 @@
     <!-- FOOTER -->
     <footer>
         <div class="footer-top">
-            <div class="footer-logo">PROJECT DARK</div>
+            <div class="footer-logo">DARK ZEUS</div>
             <ul class="footer-links">
                 <li><a href="/pages/index.html">◈ Home</a></li>
                 <li><a href="/pages/settings.html">⬡ Settings</a></li>
-                <li><a href="/pages/premium.html">◉ Premium</a></li>
+                <li><a href="/pages/profiles.html">◇ Profiles</a></li>
                 <li><a href="/pages/about.html">◎ About</a></li>
             </ul>
         </div>
         <div class="footer-bottom">
-            <p class="footer-copy">© 2025 PROJECT DARK — dev by rayzien (v4.0.0)</p>
+            <p class="footer-copy">© 2025 DARK ZEUS — dev by rayzien (v4.0.0)</p>
             <p class="footer-copy" id="bgCredit">Background: Engine Base</p>
         </div>
     </footer>

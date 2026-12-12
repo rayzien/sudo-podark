@@ -1,55 +1,228 @@
-import os
-import io
 import glob
-import numpy as np
+import io
+import json
+import os
+import unicodedata
 from PIL import Image
 
-# Global cache for ONNX sessions and label maps
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+MODELS_DIR = os.path.join(BASE_DIR, "models")
+
+# Global cache for ONNX sessions, label maps, and preprocessing configs
 ONNX_SESSIONS = []
 ONNX_LABELS = {}
+ONNX_PREPROCESS = {}
+
+DEFAULT_ONNX_REPO = os.environ.get("ONNX_MODEL_REPO", "ash-ketchum-37884/pokemon-classifier-onnx")
+
+DEFAULT_PREPROCESS = {
+    "target_size": (224, 224),
+    "mean": [0.485, 0.456, 0.406],
+    "std": [0.229, 0.224, 0.225],
+}
+
+
+def _is_deployment_runtime():
+    """True in Docker, Render, Termux, or when ONNX_AUTO_DOWNLOAD=true."""
+    return (
+        os.environ.get("RENDER", "").lower() == "true"
+        or bool(os.environ.get("RENDER_SERVICE_NAME"))
+        or os.environ.get("DOCKER") == "1"
+        or bool(os.environ.get("TERMUX_VERSION"))
+        or os.environ.get("ONNX_AUTO_DOWNLOAD", "").lower() == "true"
+    )
+
+
+def ensure_onnx_model(repo_id=None, target_dir=None):
+    """Ensures a local ONNX Pokemon model + sidecar configs exist, downloading for Render/Docker if missing."""
+    dest_dir = target_dir or MODELS_DIR
+    existing = sorted(
+        set(
+            glob.glob(os.path.join(BASE_DIR, "*.onnx"))
+            + glob.glob(os.path.join(dest_dir, "*.onnx"))
+        )
+    )
+    if existing:
+        return True
+
+    if os.environ.get("ONNX_AUTO_DOWNLOAD", "").lower() in ("0", "false", "no", "off"):
+        return False
+
+    repo = (repo_id or DEFAULT_ONNX_REPO).strip()
+    if not repo:
+        return False
+
+    try:
+        import requests
+    except ImportError:
+        return False
+
+    os.makedirs(dest_dir, exist_ok=True)
+    artifacts = [
+        ("config.json", os.path.join(dest_dir, "config.json"), 15),
+        ("preprocessor_config.json", os.path.join(dest_dir, "preprocessor_config.json"), 15),
+        ("onnx/model.onnx", os.path.join(dest_dir, "pokemon_classifier.onnx"), 180),
+    ]
+    print(f"[DARK ZEUS] [ONNX] Downloading ONNX model files from {repo}...")
+    for remote_rel, local_path, timeout_s in artifacts:
+        if os.path.exists(local_path) and os.path.getsize(local_path) > 0:
+            continue
+        url = f"https://huggingface.co/{repo}/resolve/main/{remote_rel}"
+        tmp_path = local_path + ".tmp"
+        try:
+            with requests.get(url, stream=True, timeout=timeout_s, allow_redirects=True) as resp:
+                if resp.status_code != 200:
+                    print(f"[DARK ZEUS] [ONNX] Download failed for {remote_rel}: HTTP {resp.status_code}")
+                    return False
+                with open(tmp_path, "wb") as f:
+                    for chunk in resp.iter_content(chunk_size=1024 * 1024):
+                        if chunk:
+                            f.write(chunk)
+            if os.path.getsize(tmp_path) == 0:
+                os.remove(tmp_path)
+                return False
+            os.replace(tmp_path, local_path)
+        except Exception as e:
+            print(f"[DARK ZEUS] [ONNX] Failed downloading {remote_rel}: {e}")
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except Exception:
+                pass
+            return False
+
+    onnx_ok = any(os.path.exists(os.path.join(dest_dir, fn)) for fn in ("pokemon_classifier.onnx",))
+    if onnx_ok:
+        print(f"[DARK ZEUS] [ONNX] Cached ONNX model ready in {dest_dir}")
+    return onnx_ok
+
+
+def normalize_pokemon_label(label):
+    """Normalizes model label text into a Poketwo-friendly species name."""
+    if not label:
+        return ""
+    text = str(label).strip()
+    text = text.replace("♀", "-f").replace("♂", "-m")
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+    return " ".join(text.lower().split())
+
+
+def _find_model_sidecar(model_path, filename):
+    """Finds config.json or preprocessor_config.json next to model_path or in models/."""
+    candidates = []
+    if model_path:
+        candidates.append(os.path.join(os.path.dirname(os.path.abspath(model_path)), filename))
+    candidates.append(os.path.join(MODELS_DIR, filename))
+    candidates.append(os.path.join(BASE_DIR, filename))
+    for path in candidates:
+        if os.path.exists(path):
+            return path
+    return None
+
+
+def load_preprocessor_config(model_path=""):
+    """Loads image size, mean, and std from sibling preprocessor_config.json if available."""
+    cfg = {
+        "target_size": DEFAULT_PREPROCESS["target_size"],
+        "mean": list(DEFAULT_PREPROCESS["mean"]),
+        "std": list(DEFAULT_PREPROCESS["std"]),
+    }
+    pre_path = _find_model_sidecar(model_path, "preprocessor_config.json")
+    if not pre_path:
+        return cfg
+    try:
+        with open(pre_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        size = data.get("size")
+        if isinstance(size, dict):
+            w = int(size.get("width", 224))
+            h = int(size.get("height", 224))
+            cfg["target_size"] = (w, h)
+        elif isinstance(size, int):
+            cfg["target_size"] = (size, size)
+        if isinstance(data.get("image_mean"), list) and len(data["image_mean"]) == 3:
+            cfg["mean"] = [float(x) for x in data["image_mean"]]
+        if isinstance(data.get("image_std"), list) and len(data["image_std"]) == 3:
+            cfg["std"] = [float(x) for x in data["image_std"]]
+    except Exception as e:
+        print(f"[ONNX] Failed to read {pre_path}: {e}")
+    return cfg
+
+
+def load_id2label(model_path=""):
+    """Loads index -> normalized pokemon label mapping from sibling config.json."""
+    cfg_path = _find_model_sidecar(model_path, "config.json")
+    if not cfg_path:
+        return {}
+    try:
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        raw_map = data.get("id2label", {})
+        if isinstance(raw_map, dict):
+            return {str(k): normalize_pokemon_label(v) for k, v in raw_map.items()}
+    except Exception as e:
+        print(f"[ONNX] Failed to read {cfg_path}: {e}")
+    return {}
+
 
 def init_onnx_models():
     """Initializes local ONNX inference sessions if onnxruntime is installed and models exist."""
-    global ONNX_SESSIONS, ONNX_LABELS
+    global ONNX_SESSIONS, ONNX_LABELS, ONNX_PREPROCESS
     ONNX_SESSIONS = []
     ONNX_LABELS = {}
+    ONNX_PREPROCESS = {}
 
     try:
         import onnxruntime as ort
     except ImportError:
         return False
 
-    model_paths = glob.glob("*.onnx") + glob.glob("models/*.onnx")
+    model_paths = sorted(
+        set(
+            glob.glob(os.path.join(BASE_DIR, "*.onnx"))
+            + glob.glob(os.path.join(MODELS_DIR, "*.onnx"))
+        )
+    )
+    if not model_paths and _is_deployment_runtime():
+        if ensure_onnx_model():
+            model_paths = sorted(
+                set(
+                    glob.glob(os.path.join(BASE_DIR, "*.onnx"))
+                    + glob.glob(os.path.join(MODELS_DIR, "*.onnx"))
+                )
+            )
     if not model_paths:
         return False
 
-    # Load valid pokemon names
-    valid_pokemon = []
-    if os.path.exists("pokemon.txt"):
-        with open("pokemon.txt", "r", encoding="utf-8") as f:
-            valid_pokemon = [p.strip().lower() for p in f.read().splitlines() if p.strip()]
-
     for path in model_paths:
         try:
-            session = ort.InferenceSession(path, providers=['CPUExecutionProvider'])
+            session = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
             ONNX_SESSIONS.append((path, session))
-            print(f"[PROJECT DARK] [ONNX] Loaded local ONNX model: {path}")
+            ONNX_LABELS[path] = load_id2label(path)
+            ONNX_PREPROCESS[path] = load_preprocessor_config(path)
+            print(f"[DARK ZEUS] [ONNX] Loaded local ONNX model: {path}")
         except Exception as e:
-            print(f"[PROJECT DARK] [ONNX] Failed to load {path}: {e}")
+            print(f"[DARK ZEUS] [ONNX] Failed to load {path}: {e}")
 
     return len(ONNX_SESSIONS) > 0
 
-def preprocess_image(image_bytes, target_size=(224, 224)):
+
+def preprocess_image(image_bytes, target_size=(224, 224), mean=None, std=None):
     """Preprocesses raw image bytes into normalized (1, 3, H, W) float32 numpy array."""
+    try:
+        import numpy as np
+    except ImportError:
+        return None
+
+    mean_vals = mean or DEFAULT_PREPROCESS["mean"]
+    std_vals = std or DEFAULT_PREPROCESS["std"]
     try:
         img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
         img = img.resize(target_size, Image.BILINEAR)
         arr = np.array(img, dtype=np.float32) / 255.0
-        # Normalize (ImageNet mean & std)
-        mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
-        std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
-        arr = (arr - mean) / std
-        # HWC -> CHW -> NCHW
+        mean_arr = np.array(mean_vals, dtype=np.float32)
+        std_arr = np.array(std_vals, dtype=np.float32)
+        arr = (arr - mean_arr) / std_arr
         arr = np.transpose(arr, (2, 0, 1))
         arr = np.expand_dims(arr, axis=0)
         return arr
@@ -57,33 +230,62 @@ def preprocess_image(image_bytes, target_size=(224, 224)):
         print(f"[ONNX] Preprocessing error: {e}")
         return None
 
+
 def classify_image(image_bytes):
     """
     Attempts local ONNX classification on image bytes.
     Returns: predicted pokemon_name (str) or None.
     """
+    try:
+        import numpy as np
+    except ImportError:
+        return None
+
     if not ONNX_SESSIONS:
         if not init_onnx_models():
             return None
 
-    tensor = preprocess_image(image_bytes)
-    if tensor is None:
-        return None
-
-    with open("pokemon.txt", "r", encoding="utf-8") as f:
-        valid_pokemon = [p.strip().lower() for p in f.read().splitlines() if p.strip()]
+    fallback_pokemon = None
+    pokemon_path = os.path.join(BASE_DIR, "pokemon.txt")
 
     for model_path, session in ONNX_SESSIONS:
+        pre_cfg = ONNX_PREPROCESS.get(model_path) or load_preprocessor_config(model_path)
+        tensor = preprocess_image(
+            image_bytes,
+            target_size=pre_cfg["target_size"],
+            mean=pre_cfg["mean"],
+            std=pre_cfg["std"],
+        )
+        if tensor is None:
+            continue
+
         try:
             input_name = session.get_inputs()[0].name
             outputs = session.run(None, {input_name: tensor})
             logits = outputs[0][0]
             top_idx = int(np.argmax(logits))
-            
-            # Map index to pokemon if index in range of pokemon.txt
-            if top_idx < len(valid_pokemon):
-                predicted = valid_pokemon[top_idx]
-                print(f"\033[92m[PROJECT DARK] [ONNX LOCAL] Model {os.path.basename(model_path)} predicted: {predicted}\033[0m")
+
+            label_map = ONNX_LABELS.get(model_path)
+            if label_map is None:
+                label_map = load_id2label(model_path)
+                ONNX_LABELS[model_path] = label_map
+
+            if label_map and str(top_idx) in label_map:
+                predicted = label_map[str(top_idx)]
+                if predicted:
+                    print(
+                        f"\033[92m[DARK ZEUS] [ONNX LOCAL] Model {os.path.basename(model_path)} predicted: {predicted}\033[0m"
+                    )
+                    return predicted
+
+            if fallback_pokemon is None and os.path.exists(pokemon_path):
+                with open(pokemon_path, "r", encoding="utf-8") as f:
+                    fallback_pokemon = [p.strip().lower() for p in f.read().splitlines() if p.strip()]
+            if fallback_pokemon and top_idx < len(fallback_pokemon):
+                predicted = fallback_pokemon[top_idx]
+                print(
+                    f"\033[92m[DARK ZEUS] [ONNX LOCAL] Model {os.path.basename(model_path)} predicted: {predicted}\033[0m"
+                )
                 return predicted
         except Exception as e:
             print(f"[ONNX] Inference exception on {model_path}: {e}")

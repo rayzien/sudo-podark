@@ -5,5 +5,8 @@ target/
 __pycache__/
 config.txt
 *.onnx
+models/
+banned_hf_models.txt
+learned_pokemon.json
   
  

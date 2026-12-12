@@ -3,15 +3,17 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>PROJECT DARK v4.0.0 — Profiles & AFK</title>
+    <title>DARK ZEUS</title>
     <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Space+Grotesk:wght@300;400;700&family=Playfair+Display:ital,wght@0,400;0,900;1,400&display=swap" rel="stylesheet">
+    <link rel="icon" type="image/x-icon" href="/favicon.ico">
+    <link rel="icon" type="image/png" href="/assets/favicon.png">
     <link rel="stylesheet" href="/common/style.css">
 </head>
 <body>
 
     <!-- PAGE LOADER -->
     <div id="loader">
-        <div class="loader-logo">PROJECT DARK</div>
+        <div class="loader-logo">DARK ZEUS</div>
         <div class="loader-bar-wrap"><div class="loader-bar"></div></div>
     </div>
 
@@ -25,39 +27,36 @@
     <div class="vignette"></div>
 
     <!-- WATERMARK -->
-    <div id="wm">PROJECT DARK</div>
+    <div id="wm">DARK ZEUS</div>
 
     <!-- NOTIFICATION TOAST -->
     <div id="notif-toast">
         <button class="notif-close" onclick="closeToast()">✕</button>
         <div class="notif-title" id="nt-title">SYSTEM</div>
-        <div class="notif-body" id="nt-body">Welcome to Project Dark.</div>
+        <div class="notif-body" id="nt-body">Welcome to Dark Zeus.</div>
     </div>
 
     <!-- Header Placeholder -->
     <div id="header-placeholder"></div>
 
-    <section id="hero" style="min-height:auto; padding-top:100px;">
-        <div style="margin-bottom:40px;">
-            <p class="hero-eyebrow">◈ Dashboard — AFK Auto-Responder</p>
-            <h1 class="hero-h1">USER <br><em>PROFILES</em></h1>
-        </div>
-        <div class="cards" style="align-items:flex-start;" id="profiles-container">
-            <!-- Dynamic Profiles injected here by common.js -->
-        </div>
-        
-        <div class="cards" style="align-items:flex-start; margin-top: 20px;">
-            <!-- Global AFK Settings -->
-            <div class="card" style="grid-column: 1/-1;">
+    <section id="hero" style="min-height:auto; padding-top:110px;">
+        <div class="profiles-shell">
+            <div style="margin-bottom:28px;">
+                <p class="hero-eyebrow">◈ Dashboard — Unified Accounts &amp; Channel Control</p>
+                <h1 class="hero-h1" style="margin-bottom:6px;">USER <br><em>PROFILES</em></h1>
+            </div>
+
+            <div class="profiles-grid" id="profiles-container">
+                <!-- Dynamic Profiles injected here by common.js -->
+            </div>
+
+            <div class="card profile-card profile-afk-card">
                 <div class="card-num">AFK_SYS</div>
                 <div class="card-icon">⬡</div>
-                <h3 style="color:#ff3333;">AFK System</h3>
-                <p style="margin-bottom:20px;">Global AFK overrides.</p>
-                
-                <div class="row-switch" style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px;">
+                <div class="row-switch" style="display:flex; justify-content:space-between; align-items:center; gap:16px;">
                     <div>
-                        <span style="display:block; font-family:'Space Grotesk'; font-size:14px; font-weight:700;">Enable Auto-Responder</span>
-                        <span style="font-family:'Space Grotesk'; font-size:11px; color:rgba(255,255,255,0.5);">Automatically reply to DMs</span>
+                        <h3 style="color:var(--c2); margin-bottom:4px;">AFK Auto-Responder</h3>
+                        <span style="font-family:'Space Grotesk'; font-size:12px; color:rgba(255,255,255,0.68);">Automatically reply to DMs with each account's custom message</span>
                     </div>
                     <div class="toggle-switch" id="afkSwitch" onclick="toggleAFK()"></div>
                 </div>
@@ -68,17 +67,16 @@
     <!-- FOOTER -->
     <footer>
         <div class="footer-top">
-            <div class="footer-logo">PROJECT DARK</div>
+            <div class="footer-logo">DARK ZEUS</div>
             <ul class="footer-links">
                 <li><a href="/pages/index.html">◈ Home</a></li>
                 <li><a href="/pages/settings.html">⬡ Settings</a></li>
                 <li><a href="/pages/profiles.html">◈ Profiles</a></li>
-                <li><a href="/pages/premium.html">◉ Premium</a></li>
                 <li><a href="/pages/about.html">◎ About</a></li>
             </ul>
         </div>
         <div class="footer-bottom">
-            <p class="footer-copy">© 2025 PROJECT DARK — dev by rayzien (v4.0.0)</p>
+            <p class="footer-copy">© 2025 DARK ZEUS — dev by rayzien (v4.0.0)</p>
         </div>
     </footer>
 

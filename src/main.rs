@@ -102,8 +102,8 @@ async fn main() {
 
     // Bind HTTP port 8085
     let addr = SocketAddr::from(([127, 0, 0, 1], 8085));
-    println!("[DARK] Dashboard live at http://{}", addr);
-    println!("[DARK] WebSocket proxy configured via Axum path /ws");
+    println!("[ZEUS] Dashboard live at http://{}", addr);
+    println!("[ZEUS] WebSocket proxy configured via Axum path /ws");
     
     // Bind WebSocket port 8086 (legacy websocket port back compatibility)
     let ws_state = state.clone();

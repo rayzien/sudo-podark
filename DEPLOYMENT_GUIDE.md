@@ -1,26 +1,19 @@
-# 🌌 PROJECT DARK: The Ultimate Setup & Deployment Guide
+# DARK ZEUS: The Ultimate Setup & Deployment Guide
 
-Welcome to **Project Dark v4**! This guide will walk you through exactly how to set up the autocatcher on your local PC or run it in the cloud 24/7 for free using Render.com.
+Welcome to **Dark Zeus v4** (`sudozeus`)! This guide walks through setting up the **100% Open-Source (MIT)** autocatcher on your local PC, Android Termux, or cloud deployments like Render.com.
 
-> [!IMPORTANT]
-> ## ⭐ STEP 1: STAR AND FORK THIS REPOSITORY! ⭐
-> Before you do anything else, you must **Star** and **Fork** this repository! 
-> 
-> Due to high demand and the overpowered nature of this tool, **this project will be going 100% PRIVATE very soon**. If you don't fork it to your own account right now, you will lose access to the local ONNX engine and all future updates forever. 
-> 
-> **How to do it:**
-> 1. Scroll to the top right of the GitHub page.
-> 2. Click the **⭐ Star** button to support the project.
-> 3. Click the **🍴 Fork** button and select "Create a new fork" to save a copy to your own GitHub account.
+> [!NOTE]
+> ## 100% OPEN SOURCE (MIT LICENSE)
+> **Dark Zeus (`sudozeus`) is 100% open source.** Star or fork the repository on GitHub if it helps you, and never commit your personal `config.txt` tokens to any public repository.
 
 ---
 
-## ⚙️ CONFIG.TXT TEMPLATE
+## CONFIG.TXT TEMPLATE
 
 Your `config.txt` file (located in the root folder) controls all the settings for the bot. Below is a template you can copy and use. Replace the placeholder values with your actual Discord token and Channel IDs.
 
 ```ini
-# --- PROJECT DARK CONFIGURATION ---
+# --- DARK ZEUS CONFIGURATION ---
 
 # 1. Credentials
 token=YOUR_DISCORD_USER_TOKEN
@@ -31,26 +24,25 @@ prefix=.
 catch_enabled=true
 pokemon_channel=YOUR_DISCORD_CHANNEL_ID
 
-# 3. AI Vision Settings (DO NOT CHANGE unless you know what you are doing)
-huggingface_token=hf_YOUR_TOKEN_HERE_IF_NEEDED
-huggingface_model=imjeffhi/pokemon_classifier
+# 3. AI Vision Settings
+huggingface_token=
+huggingface_model=skshmjn/Pokemon-classifier-gen9-1025
 
-# 4. Spammer / Trigger Settings (Optional)
+# 4. Spammer / Trigger Settings (Optional — target channels are unified in Profiles)
 spam_enabled=false
-spam_channel_id=YOUR_SPAM_CHANNEL_ID
-spam_delay=8.0
+spam_delay=45.0
 
 # 5. Alerts
 notifications_enabled=true
 ```
 
 > [!WARNING]
-> **NEVER share your Discord token with anyone!** 
-> If deploying to Render.com, make sure your GitHub repository is **PRIVATE** before committing your token.
+> **NEVER share your Discord token or commit `config.txt` to any public GitHub repo!**
+> `sudozeus` / DARK ZEUS is 100% open source under the MIT License — keep your personal tokens only in local `config.txt` (gitignored) or cloud environment variables.
 
 ---
 
-## 💻 DEPLOYMENT METHOD 1: LOCAL MACHINE (Windows / macOS / Linux)
+## DEPLOYMENT METHOD 1: LOCAL MACHINE (Windows / macOS / Linux)
 
 Running locally is best if you want to use the web dashboard on your own PC and see the AI catch in real-time.
 
@@ -62,8 +54,8 @@ Running locally is best if you want to use the web dashboard on your own PC and 
 1. **Clone your Fork**
    Open your terminal/command prompt and clone the copy you just forked:
    ```bash
-   git clone https://github.com/YOUR_USERNAME/project-dark.git
-   cd project-dark
+   git clone https://github.com/rayzien/darkZeus.git
+   cd darkZeus
    ```
 
 2. **Configure your Token**
@@ -83,17 +75,17 @@ Running locally is best if you want to use the web dashboard on your own PC and 
    *The system will automatically download the required ONNX AI models on first boot.*
 
 5. **Open the Dashboard**
-   Open your web browser and navigate to: **`http://localhost:8085`**
+   Open your web browser and navigate to: **`http://localhost:8080`**
    You can now monitor everything from the beautiful glassmorphic UI!
 
 ---
 
-## ☁️ DEPLOYMENT METHOD 2: RENDER.COM Cloud
+## DEPLOYMENT METHOD 2: RENDER.COM Cloud
 
 Running on Render.com is perfect if you want the autocatcher to run in the cloud without keeping your computer on. 
 
 > [!NOTE]
-> **24/7 Hosting** is available natively for Premium users. Free tier users will need to use a pinging service like [UptimeRobot](https://uptimerobot.com/) to keep the bot awake, otherwise it will sleep after 15 minutes of inactivity.
+> Free cloud tiers may sleep after ~15 minutes of inactivity unless kept awake with a pinging service such as [UptimeRobot](https://uptimerobot.com/). Local PC / Termux runs via `python main.py` stay active 24/7.
 
 > [!WARNING]
 > You **MUST** put your tokens in `config.txt` inside your GitHub repository *before* you deploy to Render. Otherwise, the cloud instance will crash on startup. Make sure your forked repository is set to **PRIVATE** before putting your token in it!
@@ -107,7 +99,7 @@ Running on Render.com is perfect if you want the autocatcher to run in the cloud
 2. **Connect to Render**
    - Go to [Render.com](https://render.com) and sign up for a free account using your GitHub login.
    - Click **New +** at the top right and select **Web Service**.
-   - Connect your GitHub account and select your private `project-dark` repository.
+   - Connect your GitHub account and select your `darkZeus` repository.
 
 3. **Configure the Service**
    - **Name**: `dark-node` (or whatever you like)

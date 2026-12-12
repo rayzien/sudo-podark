@@ -3,7 +3,7 @@ interaction_handler.py — Button clicks and reactions via discum.
 """
 import os
 
-PROJECT_NAME = os.getenv("PROJECT_NAME", "PROJECT DARK")
+PROJECT_NAME = os.getenv("PROJECT_NAME", "DARK ZEUS")
 
 # Global bot reference — set by main.py after bot is created
 _bot = None

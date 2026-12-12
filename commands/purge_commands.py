@@ -1,5 +1,5 @@
 """
-commands/purge_commands.py — Direct Discord REST API Purge Handler for Project Dark
+commands/purge_commands.py — Direct Discord REST API Purge Handler for Dark Zeus
 """
 import time
 import requests

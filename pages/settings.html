@@ -3,15 +3,17 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>PROJECT DARK v4.0.0 — Pokédex Settings</title>
+    <title>DARK ZEUS</title>
     <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Space+Grotesk:wght@300;400;700&family=Playfair+Display:ital,wght@0,400;0,900;1,400&display=swap" rel="stylesheet">
+    <link rel="icon" type="image/x-icon" href="/favicon.ico">
+    <link rel="icon" type="image/png" href="/assets/favicon.png">
     <link rel="stylesheet" href="/common/style.css">
 </head>
 <body>
 
     <!-- PAGE LOADER -->
     <div id="loader">
-        <div class="loader-logo">PROJECT DARK</div>
+        <div class="loader-logo">DARK ZEUS</div>
         <div class="loader-bar-wrap"><div class="loader-bar"></div></div>
     </div>
 
@@ -25,7 +27,7 @@
     <div class="vignette"></div>
 
     <!-- WATERMARK -->
-    <div id="wm">PROJECT DARK</div>
+    <div id="wm">DARK ZEUS</div>
 
     <!-- NOTIFICATION TOAST -->
     <div id="notif-toast">
@@ -138,13 +140,8 @@
                     <div class="toggle-switch" id="spamInfinitySwitch" onclick="toggleSpamInfinity()"></div>
                 </div>
 
-                <div class="form-group">
-                    <label style="display:block; font-family:'Space Grotesk'; font-size:12px; margin-bottom:5px; color:#ff3333;">Target Channel IDs</label>
-                    <input type="text" id="spam_channel_id" placeholder="Channel IDs (comma separated)">
-                    <button class="btn btn-ghost-dark" style="width:100%; margin-top:10px;" onclick="loadDiscordServers('spam_channel_id', 'spam-discord-servers-container')">Fetch Discord Servers</button>
-                    <div id="spam-discord-servers-container" style="margin-top:10px; max-height:250px; overflow-y:auto; border:1px solid rgba(255,255,255,0.1); padding:10px; border-radius:4px; display:none; flex-direction:column; gap:10px;">
-                        <!-- Fetched servers and channels go here -->
-                    </div>
+                <div style="margin-bottom:20px; padding:12px 14px; background:rgba(255,204,0,0.06); border:1px solid rgba(255,204,0,0.25); border-radius:6px; font-family:'Space Grotesk'; font-size:12px; color:rgba(255,255,255,0.75); line-height:1.5;">
+                    <strong style="color:var(--c2);">◈ Unified Target Channels:</strong> Server & channel listening/spamming targets are selected once in <a href="/pages/profiles.html" style="color:var(--c1); text-decoration:underline; font-weight:700;">Profiles</a>.
                 </div>
                 <div class="form-group">
                     <label style="display:block; font-family:'Space Grotesk'; font-size:12px; margin-bottom:5px; color:#ff3333;">Custom Spam Message(s)</label>
@@ -167,21 +164,20 @@
             <button class="btn" style="flex:1; max-width:400px; padding:15px 30px; font-size:16px; letter-spacing:2px; font-family:'Bebas Neue'; border-color:var(--c2); color:var(--c2);" onclick="window.location.href='/pages/profiles.html'">CONFIGURE PROFILES</button>
         </div>
     </section>
-    </section>
 
     <!-- FOOTER -->
     <footer>
         <div class="footer-top">
-            <div class="footer-logo">PROJECT DARK</div>
+            <div class="footer-logo">DARK ZEUS</div>
             <ul class="footer-links">
                 <li><a href="/pages/index.html">◈ Home</a></li>
                 <li><a href="/pages/settings.html">⬡ Settings</a></li>
-                <li><a href="/pages/premium.html">◉ Premium</a></li>
+                <li><a href="/pages/profiles.html">◇ Profiles</a></li>
                 <li><a href="/pages/about.html">◎ About</a></li>
             </ul>
         </div>
         <div class="footer-bottom">
-            <p class="footer-copy">© 2025 PROJECT DARK — dev by rayzien (v4.0.0)</p>
+            <p class="footer-copy">© 2025 DARK ZEUS — dev by rayzien (v4.0.0)</p>
             <p class="footer-copy" id="bgCredit">Background: Engine Base</p>
         </div>
     </footer>
