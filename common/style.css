@@ -1539,10 +1539,10 @@ input[type="text"]:focus, input[type="password"]:focus, select:focus {
 
 /* ─── HERO POKEMON STAGE, BACKDROP & DETECTING HUD ─── */
 .hero-stage {
-    width: 470px;
-    height: 430px;
+    width: 550px;
+    height: 470px;
     position: absolute;
-    right: 5%;
+    right: 3%;
     top: 50%;
     transform: translateY(-50%);
     display: flex;
@@ -1646,16 +1646,16 @@ input[type="text"]:focus, input[type="password"]:focus, select:focus {
 #hero-detected-img {
     position: relative;
     z-index: 2;
-    height: 164px;
-    max-width: 245px;
+    height: 202px;
+    max-width: 300px;
     width: auto;
     object-fit: contain;
     transition: width 0.35s ease, height 0.35s ease, filter 0.4s ease;
 }
 
 #hero-detected-img.is-caught {
-    height: 230px;
-    max-width: 345px;
+    height: 283px;
+    max-width: 420px;
 }
 
 #hero-detected-img.is-floating {
@@ -1663,7 +1663,7 @@ input[type="text"]:focus, input[type="password"]:focus, select:focus {
 }
 
 #hero-detected-img.is-appearing {
-    animation: zeusSlideRightToLeft 1.45s cubic-bezier(0.16, 1, 0.3, 1) both, zeusHeroFloat 3.6s ease-in-out 1.45s infinite;
+    animation: zeusSlideRightToLeft 0.95s cubic-bezier(0.16, 1, 0.3, 1) both, zeusHeroFloat 3.6s ease-in-out 0.95s infinite;
 }
 
 #hero-detected-name {
@@ -1671,7 +1671,7 @@ input[type="text"]:focus, input[type="password"]:focus, select:focus {
     z-index: 3;
     margin-top: 6px;
     font-family: 'CoolgankGraffiti', 'Bebas Neue', sans-serif;
-    font-size: 62px;
+    font-size: 76px;
     line-height: 1.02;
     color: #ffffff;
     text-transform: uppercase;
@@ -1686,7 +1686,10 @@ input[type="text"]:focus, input[type="password"]:focus, select:focus {
         0 5px 0 #8a000d,
         0 0 26px rgba(229, 9, 20, 0.95),
         0 10px 28px rgba(0, 0, 0, 0.98);
-    animation: zeusNameSlideIn 1.15s cubic-bezier(0.16, 1, 0.3, 1) 0.15s both;
+}
+
+#hero-detected-name.is-revealing {
+    animation: zeusNameSlideIn 0.95s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 @media (max-width: 1024px) {
@@ -1695,23 +1698,23 @@ input[type="text"]:focus, input[type="password"]:focus, select:focus {
         right: auto;
         top: auto;
         transform: none;
-        width: min(94vw, 380px);
-        height: 320px;
+        width: min(94vw, 410px);
+        height: 370px;
         margin: 18px auto 0;
     }
 
     #hero-detected-img {
-        height: 128px;
-        max-width: 190px;
+        height: 158px;
+        max-width: 234px;
     }
 
     #hero-detected-img.is-caught {
-        height: 180px;
-        max-width: 268px;
+        height: 222px;
+        max-width: 330px;
     }
 
     #hero-detected-name {
-        font-size: 46px;
+        font-size: 56px;
     }
 }
 
@@ -1947,10 +1950,10 @@ input[type="text"]:focus, input[type="password"]:focus, select:focus {
 
 @keyframes zeusSlideRightToLeft {
     0% {
-        opacity: 0;
-        transform: translateX(150px) scale(0.86);
+        opacity: 0.9;
+        transform: translateX(130px) scale(0.9);
     }
-    60% {
+    14% {
         opacity: 1;
     }
     100% {
@@ -1961,8 +1964,11 @@ input[type="text"]:focus, input[type="password"]:focus, select:focus {
 
 @keyframes zeusNameSlideIn {
     0% {
-        opacity: 0;
-        transform: translateX(70px);
+        opacity: 0.9;
+        transform: translateX(85px);
+    }
+    14% {
+        opacity: 1;
     }
     100% {
         opacity: 1;

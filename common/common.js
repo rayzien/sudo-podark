@@ -348,6 +348,7 @@ function connectWebSocket() {
             structuredCatches = [];
             localStorage.setItem('structuredCatches', JSON.stringify(structuredCatches));
             clearNotifHistory(true);
+            handleEngineState('reset');
             if (document.getElementById('catchesGallery')) {
                 renderCatchesGallery();
             }
@@ -440,8 +441,8 @@ function getPokemonSpriteCandidates(rawName, discordFallbackUrl = '') {
             dbSlug = ascii.replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
         }
 
-        if (sdSlug) out.push(`https://play.pokemonshowdown.com/sprites/ani/${sdSlug}.gif`);
         if (dbSlug) out.push(`https://img.pokemondb.net/sprites/home/normal/${dbSlug}.png`);
+        if (sdSlug) out.push(`https://play.pokemonshowdown.com/sprites/ani/${sdSlug}.gif`);
     }
 
     const cleanFallback = String(discordFallbackUrl || '').trim();
@@ -644,21 +645,69 @@ function setStepperStage(stage, detailText) {
     }
 }
 
-function _applyShowdownSprite(imgEl, name, motionClasses) {
-    const resolved = getPokemonSpriteCandidates(name);
-    _applyImgWithFallback(imgEl, resolved.sources, null, () => {
-        if (motionClasses) {
-            _triggerHeroMotionClass(imgEl, motionClasses);
-        }
-    });
-    return resolved.displayName;
-}
-
 function _triggerHeroMotionClass(imgEl, classes) {
     if (!imgEl) return;
     imgEl.className = '';
     void imgEl.offsetWidth; // Restart right-to-left entrance smoothly
     imgEl.className = classes;
+}
+
+let _heroRevealSafetyTimer = null;
+
+function _applyShowdownSprite(imgEl, name, motionClasses, syncCtx) {
+    const resolved = getPokemonSpriteCandidates(name);
+    const ctx = syncCtx || {};
+    let revealed = false;
+
+    if (_heroRevealSafetyTimer) {
+        clearTimeout(_heroRevealSafetyTimer);
+        _heroRevealSafetyTimer = null;
+    }
+
+    const revealTogether = (withImg) => {
+        if (revealed) return;
+        revealed = true;
+        if (_heroRevealSafetyTimer) {
+            clearTimeout(_heroRevealSafetyTimer);
+            _heroRevealSafetyTimer = null;
+        }
+        requestAnimationFrame(() => {
+            if (withImg && imgEl) {
+                imgEl.style.opacity = '';
+                imgEl.style.display = 'block';
+                if (motionClasses) {
+                    _triggerHeroMotionClass(imgEl, motionClasses);
+                }
+            }
+            if (ctx.nameEl && ctx.displayLabel) {
+                ctx.nameEl.textContent = ctx.displayLabel;
+                ctx.nameEl.style.display = 'block';
+                ctx.nameEl.classList.remove('is-revealing');
+                void ctx.nameEl.offsetWidth;
+                ctx.nameEl.classList.add('is-revealing');
+            }
+            if (ctx.bgEl && ctx.bgClass) {
+                ctx.bgEl.className = ctx.bgClass;
+            }
+            if (ctx.onRevealed) ctx.onRevealed();
+        });
+    };
+
+    if (ctx.nameEl) {
+        ctx.nameEl.style.display = 'none';
+    }
+    if (imgEl && resolved.sources.length > 0) {
+        imgEl.style.opacity = '0';
+        _heroRevealSafetyTimer = setTimeout(() => revealTogether(true), 700);
+    }
+
+    _applyImgWithFallback(
+        imgEl,
+        resolved.sources,
+        () => revealTogether(false),
+        () => revealTogether(true)
+    );
+    return resolved.displayName;
 }
 
 function handleEngineState(state, imageUrl) {
@@ -682,6 +731,10 @@ function handleEngineState(state, imageUrl) {
     if (heroResetTimer) {
         clearTimeout(heroResetTimer);
         heroResetTimer = null;
+    }
+    if (_heroRevealSafetyTimer) {
+        clearTimeout(_heroRevealSafetyTimer);
+        _heroRevealSafetyTimer = null;
     }
 
     if (state === 'detected') {
@@ -712,28 +765,47 @@ function handleEngineState(state, imageUrl) {
 
     if (!imgEl) return;
 
+    const persistHeroState = (activeState) => {
+        try {
+            localStorage.setItem('hero_pokemon_state', JSON.stringify({
+                state: activeState,
+                imageUrl: cleanedTarget || imageUrl || '',
+                src: imgEl.getAttribute('src') || '',
+                name: nameEl ? nameEl.textContent : '',
+                filter: imgEl.style.filter || '',
+                ts: Date.now()
+            }));
+        } catch(e) {}
+    };
+
     if (state === 'detected') {
-        // Clear any stale Pokemon image/name and keep backdrop hidden until a Pokemon appears
+        // Clear previous last-caught showcase only when a brand new wild Pokemon is detected
+        imgEl.onload = null;
         imgEl.onerror = null;
         imgEl.removeAttribute('src');
         imgEl.style.display = 'none';
+        imgEl.style.opacity = '';
         imgEl.className = '';
         if (nameEl) {
             nameEl.textContent = '';
             nameEl.style.display = 'none';
+            nameEl.classList.remove('is-revealing');
         }
         if (detectHudEl) detectHudEl.classList.add('is-visible');
         if (bgEl) bgEl.className = 'hero-backdrop-wrap';
     } else if (state === 'identified') {
         if (detectHudEl) detectHudEl.classList.remove('is-visible');
         if (cleanedTarget) {
-            const shownName = _applyShowdownSprite(imgEl, cleanedTarget, 'is-appearing');
-            if (nameEl) {
-                nameEl.textContent = shownName.toUpperCase();
-                nameEl.style.display = 'block';
-            }
+            const label = cleanedTarget.toUpperCase();
             imgEl.style.filter = 'drop-shadow(0 0 28px var(--c2))';
-            if (bgEl) bgEl.className = 'hero-backdrop-wrap is-active';
+            _applyShowdownSprite(imgEl, cleanedTarget, 'is-appearing', {
+                nameEl,
+                displayLabel: label,
+                bgEl,
+                bgClass: 'hero-backdrop-wrap is-active',
+                onRevealed: () => persistHeroState(state)
+            });
+            return;
         } else if (bgEl) {
             bgEl.className = 'hero-backdrop-wrap';
         }
@@ -748,65 +820,65 @@ function handleEngineState(state, imageUrl) {
     } else if (state === 'caught' || state === 'missed') {
         if (detectHudEl) detectHudEl.classList.remove('is-visible');
         const cls = state === 'caught' ? 'is-caught is-appearing' : 'is-appearing';
-        if (cleanedTarget) {
-            const shownName = _applyShowdownSprite(imgEl, cleanedTarget, cls);
-            if (nameEl) {
-                nameEl.textContent = (state === 'caught' ? shownName : `LEARNED ${shownName}`).toUpperCase();
-                nameEl.style.display = 'block';
-            }
-        } else {
-            _triggerHeroMotionClass(imgEl, cls);
-        }
         imgEl.style.filter = state === 'caught'
             ? 'drop-shadow(0 0 38px rgba(255, 60, 80, 0.9)) drop-shadow(0 0 18px rgba(255, 255, 255, 0.35))'
             : 'drop-shadow(0 0 34px #ff3344)';
-        const hasPokemonNow = Boolean(cleanedTarget) || (imgEl.style.display !== 'none' && Boolean(imgEl.getAttribute('src')));
-        if (bgEl) {
-            bgEl.className = hasPokemonNow
-                ? (state === 'caught' ? 'hero-backdrop-wrap is-active is-caught' : 'hero-backdrop-wrap is-active')
-                : 'hero-backdrop-wrap';
-        }
 
-        if (state === 'caught' && notificationsEnabled && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-            try {
-                new Notification('DARK ZEUS', {
-                    body: cleanedTarget ? `Caught ${cleanedTarget}!` : `Catch attempt complete!`,
-                    icon: imgEl.src || '/logo.png'
-                });
-            } catch(e) { console.error(e); }
-        }
+        const notifyCatch = () => {
+            if (state === 'caught' && notificationsEnabled && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+                try {
+                    new Notification('DARK ZEUS', {
+                        body: cleanedTarget ? `Caught ${cleanedTarget}!` : `Catch attempt complete!`,
+                        icon: imgEl.src || '/logo.png'
+                    });
+                } catch(e) { console.error(e); }
+            }
+        };
 
-        if (heroResetTimer) clearTimeout(heroResetTimer);
-        heroResetTimer = setTimeout(() => {
-            handleEngineState('reset');
-            heroResetTimer = null;
-        }, 12000);
+        if (cleanedTarget) {
+            const label = (state === 'caught' ? cleanedTarget : `LEARNED ${cleanedTarget}`).toUpperCase();
+            const targetBgCls = state === 'caught' ? 'hero-backdrop-wrap is-active is-caught' : 'hero-backdrop-wrap is-active';
+            _applyShowdownSprite(imgEl, cleanedTarget, cls, {
+                nameEl,
+                displayLabel: label,
+                bgEl,
+                bgClass: targetBgCls,
+                onRevealed: () => {
+                    persistHeroState(state);
+                    notifyCatch();
+                }
+            });
+            return;
+        } else {
+            _triggerHeroMotionClass(imgEl, cls);
+            const hasPokemonNow = imgEl.style.display !== 'none' && Boolean(imgEl.getAttribute('src'));
+            if (bgEl) {
+                bgEl.className = hasPokemonNow
+                    ? (state === 'caught' ? 'hero-backdrop-wrap is-active is-caught' : 'hero-backdrop-wrap is-active')
+                    : 'hero-backdrop-wrap';
+            }
+            notifyCatch();
+        }
     } else if (state === 'reset') {
         if (detectHudEl) detectHudEl.classList.remove('is-visible');
+        imgEl.onload = null;
         imgEl.onerror = null;
         imgEl.removeAttribute('src');
         imgEl.style.display = 'none';
+        imgEl.style.opacity = '';
         imgEl.className = '';
         imgEl.style.filter = 'none';
         if (bgEl) bgEl.className = 'hero-backdrop-wrap';
         if (nameEl) {
             nameEl.textContent = '';
             nameEl.style.display = 'none';
+            nameEl.classList.remove('is-revealing');
         }
         localStorage.removeItem('hero_pokemon_state');
         return;
     }
 
-    try {
-        localStorage.setItem('hero_pokemon_state', JSON.stringify({
-            state: state,
-            imageUrl: cleanedTarget || imageUrl || '',
-            src: imgEl.getAttribute('src') || '',
-            name: nameEl ? nameEl.textContent : '',
-            filter: imgEl.style.filter || '',
-            ts: Date.now()
-        }));
-    } catch(e) {}
+    persistHeroState(state);
 }
 
 function restoreHeroPokemonPreview() {
@@ -815,8 +887,8 @@ function restoreHeroPokemonPreview() {
         if (!stored) return;
         const data = JSON.parse(stored);
         const ageMs = Date.now() - Number(data.ts || 0);
-        // Never leave past catches (e.g. Flittle) pinned across refreshes once their showcase window expires
-        if (!data.ts || ageMs < 0 || ageMs > 12000 || data.state === 'reset') {
+        const isPersistentOutcome = data.state === 'caught' || data.state === 'missed';
+        if (!data.ts || ageMs < 0 || data.state === 'reset' || (!isPersistentOutcome && ageMs > 15000)) {
             localStorage.removeItem('hero_pokemon_state');
             return;
         }
@@ -826,17 +898,18 @@ function restoreHeroPokemonPreview() {
         const detectHudEl = document.getElementById('hero-detecting-hud');
         if (data.state === 'detected') {
             if (detectHudEl) detectHudEl.classList.add('is-visible');
-            if (bgEl) bgEl.className = 'hero-backdrop-wrap is-active';
+            if (bgEl) bgEl.className = 'hero-backdrop-wrap';
             setStepperStage('detected', 'Attempting Catch...');
             if (heroResetTimer) clearTimeout(heroResetTimer);
             heroResetTimer = setTimeout(() => {
                 handleEngineState('reset');
                 heroResetTimer = null;
-            }, Math.max(1000, 12000 - ageMs));
+            }, Math.max(1000, 15000 - ageMs));
             return;
         }
         if (detectHudEl) detectHudEl.classList.remove('is-visible');
         if (imgEl && data.src) {
+            imgEl.style.opacity = '';
             imgEl.src = data.src;
             imgEl.style.display = 'block';
             imgEl.className = data.state === 'caught' ? 'is-caught is-floating' : 'is-floating';
@@ -847,11 +920,13 @@ function restoreHeroPokemonPreview() {
             nameEl.style.display = 'block';
         }
         if (bgEl) bgEl.className = data.state === 'caught' ? 'hero-backdrop-wrap is-active is-caught' : 'hero-backdrop-wrap is-active';
-        if (heroResetTimer) clearTimeout(heroResetTimer);
-        heroResetTimer = setTimeout(() => {
-            handleEngineState('reset');
-            heroResetTimer = null;
-        }, Math.max(1000, 12000 - ageMs));
+        if (!isPersistentOutcome) {
+            if (heroResetTimer) clearTimeout(heroResetTimer);
+            heroResetTimer = setTimeout(() => {
+                handleEngineState('reset');
+                heroResetTimer = null;
+            }, Math.max(1000, 15000 - ageMs));
+        }
     } catch(e) {
         try { localStorage.removeItem('hero_pokemon_state'); } catch(_) {}
     }

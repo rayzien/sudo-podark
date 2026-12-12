@@ -252,10 +252,12 @@ def add_log_structured(name, rarity, image_url="", details="", bot_source="POKET
     _broadcast(json.dumps({"type": "structured_log", "data": log_entry}))
 
 def clear_history():
-    global STRUCTURED_LOGS
+    global STRUCTURED_LOGS, CURRENT_ENGINE_STATE
     STRUCTURED_LOGS = []
+    CURRENT_ENGINE_STATE = {"state": "reset", "image_url": "", "ts": 0.0}
     save_history()
     _sync_supabase("clear_history")
+    _sync_supabase("save_runtime_state", "default", "reset", "", CURRENT_ENGINE_STATE)
     _broadcast(json.dumps({"type": "history_cleared"}))
 
 def broadcast_engine_state(state, image_url=""):
@@ -354,9 +356,9 @@ async def ws_handler(request):
         await ws.send_json({"type": "balance_update", "data": config.get("pokecoins_balance", "0")})
         state_age = time.time() - CURRENT_ENGINE_STATE.get("ts", 0.0)
         cur_state = CURRENT_ENGINE_STATE.get("state")
-        if cur_state in ("detected", "identified", "catch_sent") and state_age >= 12.0:
+        if cur_state in ("detected", "identified", "catch_sent") and state_age >= 15.0:
             CURRENT_ENGINE_STATE.update({"state": "reset", "image_url": "", "ts": 0.0})
-        elif cur_state not in ("reset", "") and state_age < 15.0:
+        elif cur_state in ("caught", "missed") or (cur_state not in ("reset", "") and state_age < 15.0):
             await ws.send_json({
                 "type": "engine_state",
                 "data": cur_state,
