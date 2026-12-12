@@ -1,4 +1,6 @@
+import gc
 import os
+import queue
 import re
 import requests
 import time
@@ -7,7 +9,16 @@ import threading
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dotenv import load_dotenv
-from utils import log_to_nexus, read_config, write_config, adjust_pokecoins, clean_pokemon_name, normalize_hint_token, get_self_id
+from utils import (
+    log_to_nexus,
+    read_config,
+    write_config,
+    adjust_pokecoins,
+    clean_pokemon_name,
+    normalize_hint_token,
+    get_self_id,
+    is_render_env,
+)
 from utility_controller import get_node_state, update_node_state
 
 # SIGNATURE: DEPLOYED_BY_RAYZIEN_SECURE_HASH_8F3B92
@@ -19,13 +30,83 @@ BANNED_HF_PATH = os.path.join(BASE_DIR, "banned_hf_models.txt")
 POKETWO_ID = "716390085896962058"
 PROJECT_NAME = os.getenv("PROJECT_NAME", "DARK ZEUS")
 BALANCE_CHECK_INTERVAL = 21600  # Fixed once per 6 hours (in seconds)
+RENDER_WAIT_MULTIPLIER = 1.30
+RENDER_QUEUE_GAP_SECONDS = 10.0
+
+_RENDER_SPAWN_QUEUE = None
+_RENDER_QUEUE_STARTED = False
+_RENDER_QUEUE_LOCK = threading.Lock()
+_LAST_RENDER_AI_DONE_TS = 0.0
+_RENDER_QUEUE_DEPTH = 0
+
+
+def get_wait_multiplier():
+    """Returns 1.30 (+30% slower waits) when running on Render, otherwise 1.0."""
+    return RENDER_WAIT_MULTIPLIER if is_render_env() else 1.0
+
+
+def _ensure_render_queue_worker():
+    global _RENDER_SPAWN_QUEUE, _RENDER_QUEUE_STARTED
+    if _RENDER_QUEUE_STARTED:
+        return
+    with _RENDER_QUEUE_LOCK:
+        if _RENDER_QUEUE_STARTED:
+            return
+        _RENDER_SPAWN_QUEUE = queue.SimpleQueue()
+
+        def _queue_worker():
+            global _LAST_RENDER_AI_DONE_TS, _RENDER_QUEUE_DEPTH
+            while True:
+                item = _RENDER_SPAWN_QUEUE.get()
+                if item is None:
+                    continue
+                fn, args = item
+                try:
+                    if _LAST_RENDER_AI_DONE_TS > 0:
+                        elapsed = time.time() - _LAST_RENDER_AI_DONE_TS
+                        gap = RENDER_QUEUE_GAP_SECONDS - elapsed
+                        if gap > 0:
+                            print_and_log(
+                                f"[{PROJECT_NAME}] [RENDER QUEUE] Cooling down {gap:.1f}s (10s request gap) before next AI check...",
+                                "\033[93m",
+                            )
+                            time.sleep(gap)
+                    fn(*args)
+                except Exception as q_err:
+                    print(f"[{PROJECT_NAME}] [RENDER QUEUE] Worker exception: {q_err}")
+                finally:
+                    _LAST_RENDER_AI_DONE_TS = time.time()
+                    with _RENDER_QUEUE_LOCK:
+                        _RENDER_QUEUE_DEPTH = max(0, _RENDER_QUEUE_DEPTH - 1)
+                    gc.collect()
+
+        threading.Thread(target=_queue_worker, daemon=True).start()
+        _RENDER_QUEUE_STARTED = True
+
+
+def enqueue_spawn_task(fn, *args):
+    """On Render, serializes all AI spawn requests through a 10s-gapped FIFO queue to protect RAM/API limits."""
+    global _RENDER_QUEUE_DEPTH
+    if is_render_env():
+        _ensure_render_queue_worker()
+        with _RENDER_QUEUE_LOCK:
+            _RENDER_QUEUE_DEPTH += 1
+            pos = _RENDER_QUEUE_DEPTH
+        if pos > 1:
+            print_and_log(
+                f"[{PROJECT_NAME}] [RENDER QUEUE] Queued spawn request #{pos} (10s sequential gap).",
+                "\033[96m",
+            )
+        _RENDER_SPAWN_QUEUE.put((fn, args))
+    else:
+        threading.Thread(target=fn, args=args, daemon=True).start()
 
 
 def is_deployment_env():
-    """Returns True when running in a deployment/constrained host (Docker, Render, Termux, or DARK_ENGINE=onnx)."""
-    if os.environ.get("DOCKER") == "1":
+    """Returns True when running in a deployment/constrained host (Render, Docker, Termux, or DARK_ENGINE=onnx)."""
+    if is_render_env():
         return True
-    if os.environ.get("RENDER", "").lower() == "true":
+    if os.environ.get("DOCKER") == "1":
         return True
     if os.environ.get("TERMUX_VERSION"):
         return True
@@ -341,20 +422,32 @@ def classify_pokemon(image_url, hf_token, primary_model):
         global LATEST_SPAWN_PREDICTIONS
         LATEST_SPAWN_PREDICTIONS.clear()
 
-        try:
-            with ThreadPoolExecutor(max_workers=3) as executor:
-                futures = {executor.submit(query_single_model, m): m for m in models_to_try[:5]}
-                for future in as_completed(futures, timeout=10):
-                    try:
-                        result = future.result(timeout=1)
-                        if result:
-                            candidates.append(result)
-                            LATEST_SPAWN_PREDICTIONS[result[2]] = result[0]
-                            print(f"\033[92m[{PROJECT_NAME}] [HF] {result[2].split('/')[-1]} -> {result[0]} ({result[1]:.2f})\033[0m")
-                    except Exception:
-                        pass
-        except Exception:
-            pass
+        if is_render_env():
+            # Slow, memory-safe sequential HF detection on Render (1 model at a time, +30% pacing)
+            for idx_m, m_id in enumerate(models_to_try[:3]):
+                result = query_single_model(m_id)
+                if result:
+                    candidates.append(result)
+                    LATEST_SPAWN_PREDICTIONS[result[2]] = result[0]
+                    print(f"\033[92m[{PROJECT_NAME}] [RENDER HF] {result[2].split('/')[-1]} -> {result[0]} ({result[1]:.2f})\033[0m")
+                    break
+                if idx_m < 2:
+                    time.sleep(1.0 * get_wait_multiplier())
+        else:
+            try:
+                with ThreadPoolExecutor(max_workers=3) as executor:
+                    futures = {executor.submit(query_single_model, m): m for m in models_to_try[:5]}
+                    for future in as_completed(futures, timeout=10):
+                        try:
+                            result = future.result(timeout=1)
+                            if result:
+                                candidates.append(result)
+                                LATEST_SPAWN_PREDICTIONS[result[2]] = result[0]
+                                print(f"\033[92m[{PROJECT_NAME}] [HF] {result[2].split('/')[-1]} -> {result[0]} ({result[1]:.2f})\033[0m")
+                        except Exception:
+                            pass
+            except Exception:
+                pass
 
         if candidates:
             name_counts = Counter(c[0] for c in candidates)
@@ -422,9 +515,11 @@ def try_click_catch_button(bot, msg, channel_id):
         print(f"[{PROJECT_NAME}] [BUTTON] Click error: {e}")
     return False
 
-def on_message(resp, bot, token):
+def on_message(resp, bot, token, stop_event=None):
     global LAST_CATCH_TIME, LAST_SUCCESSFUL_CATCH_TIME, LAST_HINT_TIME, ACTIVE_CONFIRMATIONS
-    
+    if stop_event is not None and stop_event.is_set():
+        return
+
     if resp.event.message:
         msg = resp.parsed.auto()
         author_id = msg.get("author", {}).get("id")
@@ -610,7 +705,7 @@ def on_message(resp, bot, token):
             print_and_log(f"[{PROJECT_NAME}] Wrong guess detected! Requesting hint after delay...", "\033[93m")
             def send_delayed_hint():
                 global LAST_HINT_TIME
-                time.sleep(2.5)
+                time.sleep(2.5 * get_wait_multiplier())
                 LAST_HINT_TIME = time.time()
                 bot.sendMessage(channel_id, f"<@{POKETWO_ID}> h")
             threading.Thread(target=send_delayed_hint, daemon=True).start()
@@ -637,7 +732,7 @@ def on_message(resp, bot, token):
                     LAST_CATCH_TIME = time.time()
 
                     def send_hint_catch(p_guess, c_id):
-                        time.sleep(2.0)
+                        time.sleep(2.0 * get_wait_multiplier())
                         cmd_text = f"<@{POKETWO_ID}> c {p_guess}"
                         bot.sendMessage(c_id, cmd_text)
                         RECENT_SENT_CATCHES[c_id] = time.time()
@@ -773,9 +868,10 @@ def on_message(resp, bot, token):
 
                     print_and_log(f"[{PROJECT_NAME}] Spawn detected. Starting AI classification sequence...", "\033[96m")
 
-                    # Pause the spawner for 25s so the spawn doesn't get buried
+                    wait_mult = get_wait_multiplier()
+                    # Pause the spawner longer (+30% on Render) so queued spawns don't get buried
                     try:
-                        write_config({"spam_paused_until": str(time.time() + 25.0)})
+                        write_config({"spam_paused_until": str(time.time() + (25.0 * wait_mult))}, sync=False)
                     except Exception:
                         pass
 
@@ -786,6 +882,16 @@ def on_message(resp, bot, token):
                         pass
 
                     def _process_spawn(spawn_url, tok, model_name, c_id):
+                        if stop_event is not None and stop_event.is_set():
+                            return
+                        wm = get_wait_multiplier()
+                        if is_render_env():
+                            # Slow down Render AI pipeline intentionally (+30% cadence) to stay light and steady
+                            time.sleep(1.5 * wm)
+                        # Re-read live credentials from Supabase/config so real-time HF edits apply even while queued
+                        live_state = get_node_state(token)
+                        tok = live_state.get("huggingface_token", tok).strip() or tok
+                        model_name = live_state.get("huggingface_model", model_name).strip() or model_name
                         try:
                             img_resp = requests.get(spawn_url, timeout=10)
                             if img_resp.status_code == 200 and CHANNEL_IMAGES.get(c_id) == spawn_url:
@@ -794,7 +900,7 @@ def on_message(resp, bot, token):
                             pass
                         pokemon_names = classify_pokemon(spawn_url, tok, model_name)
                         if pokemon_names:
-                            catch_delay = 2.0
+                            catch_delay = 2.0 * wm
                             print_and_log(f"[{PROJECT_NAME}] [AI] Identified candidates: {pokemon_names}. Waiting {catch_delay:.2f}s to catch...", "\033[92m")
                             try:
                                 from web_server import broadcast_engine_state
@@ -810,7 +916,7 @@ def on_message(resp, bot, token):
                                 RECENT_SENT_CATCHES[c_id] = time.time()
                                 LAST_CATCH_TIME = time.time()
                                 print_and_log(f"[{PROJECT_NAME}] [AI] CATCH sent for: {p_name}", "\033[92m")
-                                time.sleep(1.0)
+                                time.sleep(1.0 * wm)
 
                             try:
                                 from web_server import broadcast_engine_state
@@ -818,29 +924,31 @@ def on_message(resp, bot, token):
                             except Exception:
                                 pass
 
-                            def timeout_hint(spawn_time, ch_id):
+                            hint_wait = 8.0 * wm
+                            def timeout_hint(spawn_time, ch_id, wait_s=hint_wait):
                                 global LAST_HINT_TIME
-                                time.sleep(8.0)
+                                time.sleep(wait_s)
                                 if LAST_SUCCESSFUL_CATCH_TIME < spawn_time and LAST_HINT_TIME < spawn_time:
-                                    print_and_log(f"[{PROJECT_NAME}] 8s passed without catch confirmation. Dispatching fallback hint...", "\033[93m")
+                                    print_and_log(f"[{PROJECT_NAME}] {wait_s:.1f}s passed without catch confirmation. Dispatching fallback hint...", "\033[93m")
                                     LAST_HINT_TIME = time.time()
                                     bot.sendMessage(ch_id, f"<@{POKETWO_ID}> h")
 
                             threading.Thread(target=timeout_hint, args=(LAST_CATCH_TIME, c_id), daemon=True).start()
                         else:
-                            print_and_log(f"[{PROJECT_NAME}] Could not identify Pokemon from image. Waiting 8s before fallback hint...", "\033[93m")
+                            hint_wait = 8.0 * wm
+                            print_and_log(f"[{PROJECT_NAME}] Could not identify Pokemon from image. Waiting {hint_wait:.1f}s before fallback hint...", "\033[93m")
 
-                            def delayed_fallback_hint(ch_id, spawn_time):
+                            def delayed_fallback_hint(ch_id, spawn_time, wait_s=hint_wait):
                                 global LAST_HINT_TIME
-                                time.sleep(8.0)
+                                time.sleep(wait_s)
                                 if LAST_SUCCESSFUL_CATCH_TIME < spawn_time and LAST_HINT_TIME < spawn_time:
-                                    print_and_log(f"[{PROJECT_NAME}] 8s elapsed. Sending fallback hint command...", "\033[93m")
+                                    print_and_log(f"[{PROJECT_NAME}] {wait_s:.1f}s elapsed. Sending fallback hint command...", "\033[93m")
                                     LAST_HINT_TIME = time.time()
                                     bot.sendMessage(ch_id, f"<@{POKETWO_ID}> h")
 
                             threading.Thread(target=delayed_fallback_hint, args=(c_id, time.time()), daemon=True).start()
 
-                    threading.Thread(target=_process_spawn, args=(url, hf_token, hf_model, channel_id), daemon=True).start()
+                    enqueue_spawn_task(_process_spawn, url, hf_token, hf_model, channel_id)
 
         # Immediate button click catching
         if author_id == POKETWO_ID and msg.get("components"):
@@ -871,9 +979,16 @@ def record_balance_check(now=None):
         pass
 
 
-def run_balance_checker(bot, token=None):
-    time.sleep(15)
-    while True:
+def run_balance_checker(bot, token=None, stop_event=None):
+    def _wait(sec):
+        if stop_event is not None:
+            return stop_event.wait(timeout=max(0.1, float(sec)))
+        time.sleep(max(0.1, float(sec)))
+        return False
+
+    if _wait(15):
+        return
+    while not (stop_event is not None and stop_event.is_set()):
         sleep_seconds = 300
         try:
             config = read_config()
@@ -897,10 +1012,11 @@ def run_balance_checker(bot, token=None):
                 sleep_seconds = min(remaining, 300)
         except Exception as e:
             print(f"[POKECOINS] Error sending bal command: {e}")
-        time.sleep(sleep_seconds)
+        if _wait(sleep_seconds):
+            break
 
 def _prewarm_deployment_onnx():
-    """Pre-loads ONNX session on Render/Docker startup so the first spawn matches immediately."""
+    """Pre-loads ONNX session on Render/Docker startup only if safe within container RAM."""
     try:
         import onnx_classifier
         ok = onnx_classifier.init_onnx_models()
@@ -910,12 +1026,19 @@ def _prewarm_deployment_onnx():
         print(f"[{PROJECT_NAME}] [ONNX] Pre-warm skipped: {e}")
 
 
-def setup(bot, token=None):
-    mode_label = "DEPLOYMENT ONNX" if is_deployment_env() else "LOCAL PYTORCH + ONNX FALLBACK"
+def setup(bot, token=None, stop_event=None):
+    if is_render_env():
+        mode_label = "RENDER QUEUED (HF + SAFE ONNX, 10s GAP, +30% WAIT)"
+    elif is_deployment_env():
+        mode_label = "DEPLOYMENT ONNX"
+    else:
+        mode_label = "LOCAL PYTORCH + ONNX FALLBACK"
     print(f"\033[96m[{PROJECT_NAME}] I_CATCH MODULE ARMED ({mode_label}).\033[0m")
-    if is_deployment_env():
+    if is_deployment_env() and not is_render_env():
         threading.Thread(target=_prewarm_deployment_onnx, daemon=True).start()
-    bot.gateway.command({"function": lambda resp: on_message(resp, bot, token), "name": "MESSAGE_CREATE"})
+    elif is_render_env():
+        threading.Thread(target=_prewarm_deployment_onnx, daemon=True).start()
+    bot.gateway.command({"function": lambda resp: on_message(resp, bot, token, stop_event=stop_event), "name": "MESSAGE_CREATE"})
 
-    threading.Thread(target=run_balance_checker, args=(bot, token), daemon=True).start()
+    threading.Thread(target=run_balance_checker, args=(bot, token, stop_event), daemon=True).start()
 

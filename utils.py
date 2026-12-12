@@ -19,6 +19,59 @@ _SUPABASE_ENV_ONLY_KEYS = {"supabase_url", "supabase_key", "supabase_access_toke
 _REMOTE_CFG_CACHE = {"data": None, "ts": 0.0}
 _REMOTE_CFG_LOCK = threading.Lock()
 _RECENT_LOCAL_WRITES = {}
+_RECENT_LOCAL_DELETES = {}
+_TOKEN_RECONCILE_CALLBACKS = []
+
+
+def register_token_reconcile_callback(fn):
+    """Registers a callback invoked immediately whenever token* or token_status* changes."""
+    if callable(fn) and fn not in _TOKEN_RECONCILE_CALLBACKS:
+        _TOKEN_RECONCILE_CALLBACKS.append(fn)
+
+
+def _trigger_token_reconcile_if_needed(keys):
+    if any(str(k).startswith("token") for k in (keys or ())):
+        for fn in list(_TOKEN_RECONCILE_CALLBACKS):
+            try:
+                fn()
+            except Exception:
+                pass
+
+
+def is_render_env():
+    """Returns True when running on Render.com (explicitly detects Render environment)."""
+    return (
+        os.environ.get("RENDER", "").strip().lower() == "true"
+        or bool(os.environ.get("RENDER_SERVICE_NAME", "").strip())
+        or bool(os.environ.get("RENDER_SERVICE_ID", "").strip())
+        or bool(os.environ.get("RENDER_EXTERNAL_URL", "").strip())
+        or bool(os.environ.get("RENDER_INSTANCE_ID", "").strip())
+    )
+
+
+def get_container_memory_mb():
+    """Best-effort memory limit (MB) inside Linux cgroups/Render containers, or None on unrestricted desktop."""
+    candidates = [
+        "/sys/fs/cgroup/memory.max",
+        "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+    ]
+    for path in candidates:
+        try:
+            if os.path.exists(path):
+                raw = open(path, "r", encoding="utf-8").read().strip()
+                if raw and raw != "max" and raw.isdigit():
+                    val = int(raw)
+                    # Ignore kernel sentinel values (~8EB) meaning unlimited
+                    if 0 < val < (1 << 50):
+                        return max(64, int(val // (1024 * 1024)))
+        except Exception:
+            pass
+    if is_render_env():
+        try:
+            return max(128, int(os.environ.get("RENDER_MEMORY_MB", "512")))
+        except (ValueError, TypeError):
+            return 512
+    return None
 
 
 def generate_discord_nonce(*_args, **_kwargs):
@@ -113,6 +166,11 @@ def read_config():
                         now_r = time.time()
                         clean = {k: v for k, v in remote.items() if k and k not in _SUPABASE_ENV_ONLY_KEYS}
                         with _REMOTE_CFG_LOCK:
+                            for dk, dts in list(_RECENT_LOCAL_DELETES.items()):
+                                if now_r - dts < 8.0:
+                                    clean.pop(dk, None)
+                                else:
+                                    _RECENT_LOCAL_DELETES.pop(dk, None)
                             for lk, (lv, lts) in list(_RECENT_LOCAL_WRITES.items()):
                                 if now_r - lts < 8.0:
                                     clean[lk] = lv
@@ -172,15 +230,37 @@ def normalize_hint_token(text):
     return raw.strip("-")
 
 
-def write_config(config_dict):
-    """Atomically merges updates into Supabase zeus_config (.env mode) or config.txt without clobbering unrelated keys."""
+def write_config(config_dict, sync=True):
+    """Atomically merges updates into Supabase zeus_config (.env mode) or config.txt without clobbering unrelated keys.
+    sync=True pushes credentials/settings directly and synchronously to Supabase so restarts never lose changes."""
     config_path = os.path.join(BASE_DIR, "config.txt")
-    updates = {k: str(v) for k, v in (config_dict or {}).items() if k and k not in _SUPABASE_ENV_ONLY_KEYS}
+    raw_updates = dict(config_dict or {})
+    delete_keys = [
+        str(k).strip()
+        for k in (raw_updates.pop("_delete_keys", []) or [])
+        if str(k).strip() and str(k).strip() not in _SUPABASE_ENV_ONLY_KEYS
+    ]
+    updates = {
+        str(k): str(v)
+        for k, v in raw_updates.items()
+        if k and str(k) not in _SUPABASE_ENV_ONLY_KEYS
+    }
+
+    if delete_keys:
+        delete_config_keys(delete_keys)
     if not updates:
         return read_config()
 
+    # If Hugging Face token changed cleanly, reset temporary banned model list so new token tries all models
+    if "huggingface_token" in updates and updates["huggingface_token"].strip():
+        banned_path = os.path.join(BASE_DIR, "banned_hf_models.txt")
+        if os.path.exists(banned_path):
+            try:
+                os.remove(banned_path)
+            except Exception:
+                pass
+
     with _CONFIG_RW_LOCK:
-        # Read latest base snapshot under the lock so partial updates never overwrite concurrent keys
         if _is_supabase_env_active():
             with _REMOTE_CFG_LOCK:
                 cached = dict(_REMOTE_CFG_CACHE["data"]) if _REMOTE_CFG_CACHE["data"] is not None else None
@@ -190,15 +270,20 @@ def write_config(config_dict):
             now_w = time.time()
             with _REMOTE_CFG_LOCK:
                 for uk, uv in updates.items():
+                    _RECENT_LOCAL_DELETES.pop(uk, None)
                     _RECENT_LOCAL_WRITES[uk] = (uv, now_w)
             set_cached_remote_config(current)
             try:
                 import supabase
                 store = supabase.get_supabase_store()
                 if store.is_configured():
-                    # Push ONLY changed keys through FIFO queue so spawner updates never clobber balance
                     delta_push = dict(updates)
-                    supabase.run_async_sync(lambda d=delta_push: store.push_config(d))
+                    if sync:
+                        ok = store.push_config(delta_push)
+                        if not ok:
+                            supabase.run_async_sync(lambda d=delta_push: store.push_config(d))
+                    else:
+                        supabase.run_async_sync(lambda d=delta_push: store.push_config(d))
             except Exception as e:
                 print(f"[{PROJECT_NAME}] Supabase config sync error: {e}")
             if os.path.exists(config_path):
@@ -208,6 +293,7 @@ def write_config(config_dict):
                             f.write(f"{k}={v}\n")
                 except Exception:
                     pass
+            _trigger_token_reconcile_if_needed(updates.keys())
             return dict(current)
 
         current = {k: str(v) for k, v in read_local_config(config_path).items() if k and k not in _SUPABASE_ENV_ONLY_KEYS}
@@ -218,6 +304,55 @@ def write_config(config_dict):
                     f.write(f"{k}={v}\n")
         except Exception as e:
             print(f"[{PROJECT_NAME}] Config write error: {e}")
+        _trigger_token_reconcile_if_needed(updates.keys())
+        return dict(current)
+
+
+def delete_config_keys(keys):
+    """Deletes removed account/setting keys directly from cache, Supabase zeus_config, and config.txt."""
+    target_keys = [str(k).strip() for k in (keys or []) if str(k).strip() and str(k).strip() not in _SUPABASE_ENV_ONLY_KEYS]
+    if not target_keys:
+        return read_config()
+    config_path = os.path.join(BASE_DIR, "config.txt")
+    with _CONFIG_RW_LOCK:
+        if _is_supabase_env_active():
+            with _REMOTE_CFG_LOCK:
+                cached = dict(_REMOTE_CFG_CACHE["data"]) if _REMOTE_CFG_CACHE["data"] is not None else None
+            current = cached if cached is not None else read_config()
+            now_d = time.time()
+            with _REMOTE_CFG_LOCK:
+                for dk in target_keys:
+                    current.pop(dk, None)
+                    _RECENT_LOCAL_WRITES.pop(dk, None)
+                    _RECENT_LOCAL_DELETES[dk] = now_d
+            set_cached_remote_config(current)
+            try:
+                import supabase
+                store = supabase.get_supabase_store()
+                if store.is_configured():
+                    store.delete_config_keys(target_keys)
+            except Exception as e:
+                print(f"[{PROJECT_NAME}] Supabase key delete error: {e}")
+            if os.path.exists(config_path):
+                try:
+                    with open(config_path, "w", encoding="utf-8") as f:
+                        for k, v in current.items():
+                            f.write(f"{k}={v}\n")
+                except Exception:
+                    pass
+            _trigger_token_reconcile_if_needed(target_keys)
+            return dict(current)
+
+        current = {k: str(v) for k, v in read_local_config(config_path).items() if k and k not in _SUPABASE_ENV_ONLY_KEYS}
+        for dk in target_keys:
+            current.pop(dk, None)
+        try:
+            with open(config_path, "w", encoding="utf-8") as f:
+                for k, v in current.items():
+                    f.write(f"{k}={v}\n")
+        except Exception:
+            pass
+        _trigger_token_reconcile_if_needed(target_keys)
         return dict(current)
 
 
@@ -234,16 +369,7 @@ def adjust_pokecoins(delta=0, absolute=None):
             except (ValueError, TypeError):
                 old_bal = 0
             new_bal = max(0, old_bal + int(delta))
-        write_config({"pokecoins_balance": str(new_bal)})
-        # Push balance change synchronously when Supabase is configured so concurrent readers stay current
-        if _is_supabase_env_active():
-            try:
-                import supabase
-                store = supabase.get_supabase_store()
-                if store.is_configured():
-                    store.push_config({"pokecoins_balance": str(new_bal)})
-            except Exception:
-                pass
+        write_config({"pokecoins_balance": str(new_bal)}, sync=True)
         return new_bal
 
 self_info_cache = {}

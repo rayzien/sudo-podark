@@ -1362,50 +1362,91 @@ function clearHistory() {
     }
 }
 
-async function pushConfig() {
-    // Use WebSocket if available, otherwise fall back to HTTP
-    // NEVER send via both — concurrent writes corrupt config.txt
+async function pushConfig(deltaOverride = null) {
+    // Use WebSocket if available, otherwise fall back to HTTP.
+    // Send explicit deltas whenever possible so client edits never overwrite server-managed counters.
+    const SERVER_MANAGED_KEYS = new Set([
+        'pokecoins_balance',
+        'spam_sent_count',
+        'last_balance_check',
+        'spam_paused_until'
+    ]);
+    let payload;
+    if (deltaOverride && typeof deltaOverride === 'object') {
+        payload = { ...deltaOverride };
+    } else {
+        payload = {};
+        Object.keys(localConfig || {}).forEach(k => {
+            if (!SERVER_MANAGED_KEYS.has(k)) {
+                payload[k] = localConfig[k];
+            }
+        });
+    }
+    if (Object.keys(payload).length === 0) return;
+
     if (socket && socket.readyState === WebSocket.OPEN) {
-        socket.send(JSON.stringify({ type: 'update_config', data: localConfig }));
+        socket.send(JSON.stringify({ type: 'update_config', data: payload }));
         return;
     }
     try {
         await fetch('/api/config', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(localConfig)
+            body: JSON.stringify(payload)
         });
     } catch (e) {
         console.error("HTTP pushConfig error:", e);
     }
 }
 
-function saveCredentialsSettings() {
+async function saveCredentialsSettings() {
     playSound('click');
     const getVal = (id) => {
         const el = document.getElementById(id);
         return el ? el.value.trim() : null;
     };
 
+    const delta = {};
     const hfToken = getVal('huggingface_token');
     const hfModel = getVal('huggingface_model');
     const prefix = getVal('prefix');
 
-    if (hfToken !== null) localConfig.huggingface_token = hfToken;
-    if (hfModel !== null) localConfig.huggingface_model = hfModel;
-    if (prefix !== null) localConfig.prefix = prefix || '.';
+    if (hfToken !== null) {
+        localConfig.huggingface_token = hfToken;
+        delta.huggingface_token = hfToken;
+    }
+    if (hfModel !== null) {
+        localConfig.huggingface_model = hfModel;
+        delta.huggingface_model = hfModel;
+    }
+    if (prefix !== null) {
+        localConfig.prefix = prefix || '.';
+        delta.prefix = localConfig.prefix;
+    }
 
     const spamChannel = getVal('spam_channel_id');
     const spamCustom = getVal('spam_custom_message');
     const spamCount = getVal('spam_count');
     const spamDelay = getVal('spam_delay');
 
-    if (spamChannel !== null) localConfig.spam_channel_id = spamChannel;
-    if (spamCustom !== null) localConfig.spam_custom_message = spamCustom;
-    if (spamCount !== null) localConfig.spam_count = spamCount;
-    if (spamDelay !== null) localConfig.spam_delay = spamDelay;
+    if (spamChannel !== null) {
+        localConfig.spam_channel_id = spamChannel;
+        delta.spam_channel_id = spamChannel;
+    }
+    if (spamCustom !== null) {
+        localConfig.spam_custom_message = spamCustom;
+        delta.spam_custom_message = spamCustom;
+    }
+    if (spamCount !== null) {
+        localConfig.spam_count = spamCount;
+        delta.spam_count = spamCount;
+    }
+    if (spamDelay !== null) {
+        localConfig.spam_delay = spamDelay;
+        delta.spam_delay = spamDelay;
+    }
 
-    pushConfig();
+    await pushConfig(delta);
     showToast('CREDENTIALS', 'Settings synchronized successfully.');
 }
 
@@ -1425,7 +1466,7 @@ function updateNotifyToggle() {
     const switchEl = document.getElementById('notifySwitch');
     if (switchEl) switchEl.className = 'toggle-switch' + (notificationsEnabled ? ' active' : '');
     playSound(notificationsEnabled ? 'toggle-on' : 'toggle-off');
-    pushConfig();
+    pushConfig({ notifications_enabled: localConfig.notifications_enabled });
 }
 
 let selfListenEnabled = false;
@@ -1443,7 +1484,7 @@ function toggleRestrictSelf() {
     if (selfListenEnabled) configIds.unshift('self');
     
     localConfig.listener_id = configIds.join(',');
-    pushConfig();
+    pushConfig({ listener_id: localConfig.listener_id });
 }
 
 async function loadUserProfiles(saveToConfig = false) {
@@ -1459,7 +1500,7 @@ async function loadUserProfiles(saveToConfig = false) {
         let configIds = [...ids];
         if (selfListenEnabled) configIds.unshift('self');
         localConfig.listener_id = configIds.join(',');
-        pushConfig();
+        pushConfig({ listener_id: localConfig.listener_id });
     }
     
     if (ids.length === 0) {
@@ -1913,7 +1954,7 @@ function showEditAccountForm(idx, isNew = false) {
                 const { tKey: autoTKey } = getAccountKeys(idx);
                 if (localConfig[autoTKey] !== val) {
                     localConfig[autoTKey] = val;
-                    pushConfig();
+                    pushConfig({ [autoTKey]: val });
                 }
             } else {
                 const prev = document.getElementById(`token_preview_${idx}`);
@@ -1968,7 +2009,15 @@ async function saveAccountForm(idx) {
 
     if (!localConfig[sKey]) localConfig[sKey] = 'enabled';
 
-    await pushConfig();
+    const delta = {
+        [tKey]: tokenVal,
+        [cKey]: channelsVal,
+        [aKey]: afkVal,
+        [sKey]: localConfig[sKey],
+    };
+    if (idx === 1) delta.spam_channel_id = channelsVal;
+
+    await pushConfig(delta);
     showToast('SAVED', `Account ${idx} configuration saved.`);
 
     const container = document.getElementById('profiles-container');
@@ -1985,7 +2034,7 @@ async function toggleAccountStatus(idx) {
     localConfig[sKey] = current === 'enabled' ? 'disabled' : 'enabled';
     
     playSound(localConfig[sKey] === 'enabled' ? 'toggle-on' : 'toggle-off');
-    await pushConfig();
+    await pushConfig({ [sKey]: localConfig[sKey] });
     renderDynamicProfiles(true);
 }
 
@@ -1994,13 +2043,18 @@ async function deleteAccount(idx) {
         playSound('fail');
         const { tKey, cKey, aKey, sKey } = getAccountKeys(idx);
 
-        localConfig[tKey] = '';
-        localConfig[cKey] = '';
-        localConfig[aKey] = '';
-        localConfig[sKey] = '';
-        if (idx === 1) localConfig.spam_channel_id = '';
+        delete localConfig[tKey];
+        delete localConfig[cKey];
+        delete localConfig[aKey];
+        delete localConfig[sKey];
 
-        await pushConfig();
+        const payload = { _delete_keys: [tKey, cKey, aKey, sKey] };
+        if (idx === 1) {
+            localConfig.spam_channel_id = '';
+            payload.spam_channel_id = '';
+        }
+
+        await pushConfig(payload);
         showToast('DELETED', `Account ${idx} removed.`);
         setTimeout(() => renderDynamicProfiles(true), 100);
     }

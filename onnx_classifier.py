@@ -4,7 +4,7 @@ import json
 import os
 from PIL import Image
 
-from utils import normalize_pokemon_label
+from utils import normalize_pokemon_label, is_render_env, get_container_memory_mb
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 MODELS_DIR = os.path.join(BASE_DIR, "models")
@@ -159,8 +159,29 @@ def load_id2label(model_path=""):
     return {}
 
 
+def can_load_onnx_safely(model_path):
+    """Guards against kernel OOM kills on 512MB Render Free instances when loading large (>120MB) ONNX graphs."""
+    try:
+        size_mb = os.path.getsize(model_path) / (1024 * 1024)
+    except Exception:
+        return True, 0.0, None
+
+    if os.environ.get("RENDER_ALLOW_LARGE_ONNX", "").strip().lower() in ("1", "true", "yes"):
+        return True, size_mb, None
+
+    mem_mb = get_container_memory_mb()
+    if mem_mb is not None and mem_mb <= 768:
+        # Python/aiohttp/discum/numpy occupy ~160-200MB; an ONNX model allocates ~1.5x file size in weights+arena
+        estimated_peak_mb = 180.0 + size_mb * 1.45
+        if estimated_peak_mb > mem_mb * 0.90:
+            return False, size_mb, mem_mb
+    elif is_render_env() and size_mb > 120.0:
+        return False, size_mb, mem_mb
+    return True, size_mb, mem_mb
+
+
 def init_onnx_models():
-    """Initializes local ONNX inference sessions if onnxruntime is installed and models exist."""
+    """Initializes local ONNX inference sessions safely for both desktop and Render constrained containers."""
     global ONNX_SESSIONS, ONNX_LABELS, ONNX_PREPROCESS
     ONNX_SESSIONS = []
     ONNX_LABELS = {}
@@ -189,8 +210,21 @@ def init_onnx_models():
         return False
 
     for path in model_paths:
+        safe, size_mb, mem_mb = can_load_onnx_safely(path)
+        if not safe:
+            print(
+                f"[DARK ZEUS] [RENDER GUARD] Skipping {size_mb:.1f}MB ONNX model in {mem_mb or 512}MB container to prevent OOM crash; using Hugging Face + Visual Memory."
+            )
+            continue
         try:
-            session = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
+            sess_opts = ort.SessionOptions()
+            if is_render_env() or _is_deployment_runtime():
+                sess_opts.intra_op_num_threads = 1
+                sess_opts.inter_op_num_threads = 1
+                sess_opts.enable_mem_pattern = False
+                sess_opts.enable_cpu_mem_arena = False
+                sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
+            session = ort.InferenceSession(path, sess_options=sess_opts, providers=["CPUExecutionProvider"])
             ONNX_SESSIONS.append((path, session))
             ONNX_LABELS[path] = load_id2label(path)
             ONNX_PREPROCESS[path] = load_preprocessor_config(path)

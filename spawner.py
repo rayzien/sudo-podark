@@ -22,10 +22,10 @@ def resolve_target_channels(config, token=None):
     return [c.strip() for c in raw.split(",") if c.strip()]
 
 
-def run_spammer(bot, token):
+def run_spammer(bot, token, stop_event=None):
     """
     Dedicated Spammer / Spawner Module.
-    Continuously syncs with config.txt to handle custom messages, infinity count, delays, and channel targets.
+    Continuously syncs with config/Supabase to handle custom messages, infinity count, delays, and channel targets.
     """
     wordlist = []
     messages_file = os.path.join(BASE_DIR, "messages", "spam_messages.txt")
@@ -52,7 +52,16 @@ def run_spammer(bot, token):
     print(f"\033[95m[{PROJECT_NAME}] [SPAWNER] Dedicated Spammer Thread Initialized at sent_count={sent_count}. Loaded {len(wordlist)} fallback dictionary messages.\033[0m")
     add_log(f"[{PROJECT_NAME}] [SPAWNER] Thread Online (Resumed at count: {sent_count}).")
 
-    while True:
+    def _should_stop():
+        return bool(stop_event is not None and stop_event.is_set())
+
+    def _sleep(sec):
+        if stop_event is not None:
+            return stop_event.wait(timeout=max(0.05, float(sec)))
+        time.sleep(max(0.05, float(sec)))
+        return False
+
+    while not _should_stop():
         try:
             config = read_config()
             spam_enabled = config.get("spam_enabled", "false").lower() == "true"
@@ -81,18 +90,18 @@ def run_spammer(bot, token):
 
             paused_until = float(config.get("spam_paused_until", "0") or 0)
             if time.time() < paused_until:
-                time.sleep(2)
+                _sleep(2)
                 continue
 
             if spam_enabled and target_channels:
                 if max_count > 0 and sent_count >= max_count:
                     try:
                         from utils import write_config
-                        write_config({"spam_enabled": "false"})
+                        write_config({"spam_enabled": "false", "spam_sent_count": str(sent_count)}, sync=True)
                         add_log(f"[{PROJECT_NAME}] [SPAWNER] Reached target count ({max_count}); paused.")
                     except Exception:
                         pass
-                    time.sleep(3)
+                    _sleep(3)
                     continue
 
                 if custom_msg:
@@ -102,13 +111,15 @@ def run_spammer(bot, token):
                     msg_content = random.choice(wordlist)
 
                 for chan_id in target_channels:
+                    if _should_stop():
+                        break
                     try:
                         bot.sendMessage(chan_id, msg_content)
                         sent_count += 1
 
                         try:
                             from utils import write_config
-                            write_config({"spam_sent_count": str(sent_count)})
+                            write_config({"spam_sent_count": str(sent_count)}, sync=(sent_count % 10 == 0))
                         except Exception:
                             pass
 
@@ -119,15 +130,15 @@ def run_spammer(bot, token):
                     except Exception as send_err:
                         print(f"\033[91m[{PROJECT_NAME}] [SPAWNER] Dispatch error to channel {chan_id}: {send_err}\033[0m")
 
-                time.sleep(delay)
+                _sleep(delay)
             else:
-                time.sleep(3)
+                _sleep(3)
         except Exception as loop_err:
             print(f"\033[91m[{PROJECT_NAME}] [SPAWNER] Cycle exception: {loop_err}\033[0m")
-            time.sleep(5)
+            _sleep(5)
 
 
-def setup(bot, token=None):
+def setup(bot, token=None, stop_event=None):
     import threading
-    print(f"\033[96m[{PROJECT_NAME}] SPAWNER MODULE ARMED & SYNCED WITH CONFIG.TXT.\033[0m")
-    threading.Thread(target=run_spammer, args=(bot, token), daemon=True).start()
+    print(f"\033[96m[{PROJECT_NAME}] SPAWNER MODULE ARMED & SYNCED WITH CONFIG.\033[0m")
+    threading.Thread(target=run_spammer, args=(bot, token, stop_event), daemon=True).start()

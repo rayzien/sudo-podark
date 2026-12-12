@@ -119,6 +119,11 @@ def ensure_zeus_schema(access_token, project_ref=None, supabase_url=""):
     return False, f"HTTP {resp.status_code}: {resp.text[:200]}"
 
 
+def is_history_supabase_enabled():
+    """Caught Pokemon history defaults to local history.json cleanly unless SUPABASE_SYNC_HISTORY=true."""
+    return os.environ.get("SUPABASE_SYNC_HISTORY", "false").strip().lower() in ("1", "true", "yes")
+
+
 class SupabaseStore:
     """Lightweight REST client syncing DARK ZEUS state to Supabase `zeus_*` tables."""
 
@@ -200,6 +205,23 @@ class SupabaseStore:
                 self._rest("zeus_config"),
                 headers=self._headers(prefer="resolution=merge-duplicates,return=minimal"),
                 json=payload,
+                timeout=8,
+            )
+            return r.status_code in (200, 201, 204)
+        except Exception:
+            return False
+
+    def delete_config_keys(self, keys):
+        """Deletes removed account/setting keys from Supabase zeus_config in real time."""
+        target_keys = [str(k).strip() for k in (keys or []) if str(k).strip() and str(k) not in _CONFIG_SKIP_KEYS]
+        if not self.is_configured() or not target_keys:
+            return False
+        try:
+            from urllib.parse import quote
+            quoted = ",".join(quote(k, safe="") for k in target_keys)
+            r = requests.delete(
+                f"{self._rest('zeus_config')}?key=in.({quoted})",
+                headers=self._headers(prefer="return=minimal"),
                 timeout=8,
             )
             return r.status_code in (200, 201, 204)
@@ -646,10 +668,12 @@ def sync_startup_state():
     invalidate_remote_config_cache()
     remote_cfg = {k: v for k, v in store.pull_config().items() if k not in _CONFIG_SKIP_KEYS}
     local_cfg = {k: v for k, v in read_local_config().items() if k not in _CONFIG_SKIP_KEYS}
+    placeholders = {"", "YOUR_TOKEN_HERE", "YOUR_DISCORD_USER_TOKEN"}
     if remote_cfg:
         merged = dict(remote_cfg)
         for k, v in local_cfg.items():
-            if k and (k not in merged or not merged[k]) and v:
+            # Supabase zeus_config is authoritative on restart/crash; only fill placeholders if missing
+            if k and (k not in merged or (k == "token" and merged.get(k, "") in placeholders)) and v not in placeholders:
                 merged[k] = v
         for num_key in ("spam_sent_count", "last_balance_check"):
             try:
@@ -665,7 +689,7 @@ def sync_startup_state():
             if k not in _CONFIG_SKIP_KEYS and remote_cfg.get(k) != v
         }
         if missing_in_remote:
-            store.push_config(merged)
+            store.push_config(missing_in_remote)
     elif local_cfg:
         set_cached_remote_config(local_cfg)
         store.push_config(local_cfg)
@@ -696,15 +720,16 @@ def sync_startup_state():
     except Exception:
         pass
 
-    # 4. Restore or seed catch history & runtime logs
+    # 4. Restore runtime logs (and optional history only when SUPABASE_SYNC_HISTORY=true; history.json is primary)
     try:
         import web_server
-        remote_hist = store.pull_history(limit=1000)
-        if remote_hist and not web_server.STRUCTURED_LOGS:
-            web_server.STRUCTURED_LOGS[:] = remote_hist
-            web_server.save_history()
-        elif web_server.STRUCTURED_LOGS and not remote_hist:
-            store.push_history_batch(list(reversed(web_server.STRUCTURED_LOGS)))
+        if is_history_supabase_enabled():
+            remote_hist = store.pull_history(limit=1000)
+            if remote_hist and not web_server.STRUCTURED_LOGS:
+                web_server.STRUCTURED_LOGS[:] = remote_hist
+                web_server.save_history()
+            elif web_server.STRUCTURED_LOGS and not remote_hist:
+                store.push_history_batch(list(reversed(web_server.STRUCTURED_LOGS)))
 
         remote_logs = store.pull_logs(limit=200)
         if remote_logs:

@@ -29,9 +29,9 @@
 <p><img src="assets/bullets/pokeball_1.png" width="16" align="absmiddle" alt="*"> <strong>Unlimited Accounts &amp; Tokens:</strong> Add as many Discord accounts (<code>token</code>, <code>token2</code>, <code>token3</code>, ...) as you need inside Profiles.</p>
 <p><img src="assets/bullets/pokeball_2.png" width="16" align="absmiddle" alt="*"> <strong>Unified Server &amp; Channel Selection:</strong> Pick servers or individual channels once in Profiles — shared seamlessly across catching, hints, status checks, and auto-spamming.</p>
 <p><img src="assets/bullets/pokeball_3.png" width="16" align="absmiddle" alt="*"> <strong>Always-On Auto-Catcher &amp; Visual Memory:</strong> Any Pokémon missed, fled, or caught by someone else is automatically added to `pokemon.txt` and `learned_pokemon.json` so Dark Zeus catches it on the next spawn.</p>
-<p><img src="assets/bullets/pokeball_1.png" width="16" align="absmiddle" alt="*"> <strong>Dual AI Vision Engine:</strong> Runs PyTorch + Transformers locally on desktop PCs (<code>skshmjn/Pokemon-classifier-gen9-1025</code>), lightweight ONNX Runtime in Docker/Render/Termux, plus automatic Hugging Face router fallback.</p>
-<p><img src="assets/bullets/pokeball_2.png" width="16" align="absmiddle" alt="*"> <strong>Live WebSocket &amp; Terminal Sync:</strong> Real-time `Detected -> Sent Catch -> Caught` HP stepper, live Discord PFP badge, notification history dropdown, and dark console streaming Python stdout/stderr.</p>
-<p><img src="assets/bullets/pokeball_3.png" width="16" align="absmiddle" alt="*"> <strong>Supabase Cloud Backup (<code>zeus_*</code>):</strong> Optional remote backup across 5 isolated tables so Render/Docker restarts resume right where you left off.</p>
+<p><img src="assets/bullets/pokeball_1.png" width="16" align="absmiddle" alt="*"> <strong>Dual AI Vision &amp; Render Safe Queue:</strong> Runs PyTorch + Transformers locally on desktop PCs (<code>skshmjn/Pokemon-classifier-gen9-1025</code>). When Render is detected (<code>RENDER=true</code>), Dark Zeus automatically switches to Hugging Face Router + memory-guarded ONNX (preventing 512 MB OOM crashes), adds <code>+30%</code> wait safety, and serializes spawns through a FIFO queue with a 10-second gap between requests.</p>
+<p><img src="assets/bullets/pokeball_2.png" width="16" align="absmiddle" alt="*"> <strong>Live WebSocket, Hot Account Sync &amp; Terminal:</strong> Real-time <code>Detected -&gt; Sent Catch -&gt; Caught</code> HP stepper, live Discord PFP badge, notification history dropdown, dark console streaming Python stdout/stderr, and instant zero-restart hot-reloading when adding, editing, toggling, or removing Discord tokens/settings.</p>
+<p><img src="assets/bullets/pokeball_3.png" width="16" align="absmiddle" alt="*"> <strong>Real-Time Supabase Cloud Persistence (<code>zeus_*</code>):</strong> Synchronously persists configuration, balances, HF token/model, multi-account tokens, and visual memory across isolated <code>zeus_*</code> tables so cloud restarts resume immediately — while caught Pokémon history stays fast and lightweight in local <code>history.json</code>.</p>
 
 ---
 
@@ -186,11 +186,11 @@ notifications_enabled=true
 
 ## Deployment: Docker & Render.com
 
-<p><img src="assets/bullets/pokeball_1.png" width="16" align="absmiddle" alt="*"> <strong>Dockerfile Ready:</strong> Installs <code>libgomp1</code>, <code>ca-certificates</code>, binary Python wheels (<code>onnxruntime</code>, <code>Pillow</code>, <code>numpy</code>, <code>aiohttp</code>, <code>discum</code>), caches the ONNX Pokémon model into <code>/app/models/pokemon_classifier.onnx</code> if not bundled locally, runs unbuffered <code>python -u main.py</code>, and exposes <code>/api/health</code> for container health checks.</p>
+<p><img src="assets/bullets/pokeball_1.png" width="16" align="absmiddle" alt="*"> <strong>Dockerfile &amp; Memory Guard Ready:</strong> Installs <code>libgomp1</code>, <code>ca-certificates</code>, binary Python wheels (<code>onnxruntime</code>, <code>Pillow</code>, <code>numpy</code>, <code>aiohttp</code>, <code>discum</code>), runs unbuffered <code>python -u main.py</code>, and exposes <code>/api/health</code>. On 512 MB Render containers, large (>120 MB) ONNX models are automatically skipped in favor of sequential Hugging Face + Visual Memory to avoid OOM kills.</p>
 
-<p><img src="assets/bullets/pokeball_2.png" width="16" align="absmiddle" alt="*"> <strong>Render Environment Hydration:</strong> Set <code>DISCORD_TOKEN</code>, <code>POKEMON_CHANNEL</code>, <code>LISTENER_ID</code>, optional <code>HF_TOKEN</code>, or <code>SUPABASE_URL</code> + <code>SUPABASE_KEY</code> in Render's Environment tab — <code>main.py</code> hydrates `config.txt` automatically on boot without touching git.</p>
+<p><img src="assets/bullets/pokeball_2.png" width="16" align="absmiddle" alt="*"> <strong>Render Auto-Throttled FIFO Queue:</strong> Detecting Render automatically applies a <code>1.30x</code> (<code>+30%</code>) wait multiplier across classification/catch/hint timings and enforces a strict <code>10s</code> minimum gap between queued AI requests.</p>
 
-<p><img src="assets/bullets/pokeball_3.png" width="16" align="absmiddle" alt="*"> <strong>Real-Time Dashboard URL:</strong> Render automatically sets <code>RENDER_EXTERNAL_URL</code>, which <code>.dashboard</code> resolves dynamically at runtime (plus optional live Render REST API lookup via <code>RENDER_API_KEY</code> + <code>RENDER_SERVICE_ID</code>).</p>
+<p><img src="assets/bullets/pokeball_3.png" width="16" align="absmiddle" alt="*"> <strong>Render Environment Hydration &amp; Real-Time Dashboard URL:</strong> Set <code>SUPABASE_URL</code>, <code>SUPABASE_KEY</code>, <code>SUPABASE_ACCESS_TOKEN</code>, <code>SUPABASE_ENABLED=true</code>, <code>SUPABASE_SYNC_HISTORY=false</code>, plus optional fallback secrets (<code>DISCORD_TOKEN</code>, <code>POKEMON_CHANNEL</code>, <code>LISTENER_ID</code>, <code>HF_TOKEN</code>) in Render's Environment tab. <code>RENDER_EXTERNAL_URL</code> is resolved dynamically by <code>.dashboard</code>.</p>
 
 > [!NOTE]
 > Free-tier cloud hosts may sleep after ~15 minutes of inactivity unless kept awake with a monitor such as [UptimeRobot](https://uptimerobot.com/) pointing at `/api/health`. Running locally via `python main.py` keeps the Always-On supervisor active 24/7.
@@ -206,19 +206,20 @@ SUPABASE_URL=https://YOUR_PROJECT.supabase.co
 SUPABASE_KEY=YOUR_SECRET_OR_SERVICE_ROLE_KEY
 SUPABASE_ACCESS_TOKEN=YOUR_PERSONAL_ACCESS_TOKEN
 SUPABASE_ENABLED=true
+SUPABASE_SYNC_HISTORY=false
 ```
 
 ### Adding `.env` / Supabase Variables on Render
 
 1. Open your **Render Dashboard** and click your `dark-zeus-nexus` Web Service.
 2. Go to **Environment** in the left sidebar.
-3. Add each key from `.env` under **Environment Variables** (`SUPABASE_URL`, `SUPABASE_KEY`, `SUPABASE_ENABLED`, and optionally `SUPABASE_ACCESS_TOKEN`, `DISCORD_TOKEN`, `POKEMON_CHANNEL`, `LISTENER_ID`, `HF_TOKEN`) — or click **Add Secret File**, set Filename `.env`, and paste your `.env` contents.
-4. Click **Save Changes** (Render automatically redeploys with those credentials injected at runtime).
+3. Add the environment variables from `.env` (`SUPABASE_URL`, `SUPABASE_KEY`, `SUPABASE_ACCESS_TOKEN`, `SUPABASE_ENABLED=true`, `SUPABASE_SYNC_HISTORY=false`, `RENDER=true`, `DARK_WORKER=1`, `PORT=10000`, and optional bootstrap fallbacks `DISCORD_TOKEN`, `POKEMON_CHANNEL`, `LISTENER_ID`, `HF_TOKEN`) — or click **Add Secret File**, set Filename `.env`, and paste your `.env` contents.
+4. Click **Save Changes**. Any runtime edits afterward (new/edited/toggled/deleted `token*`, `huggingface_token`, `pokecoins_balance`, channels, listeners, learned Pokémon) write directly to Supabase `zeus_config` / `zeus_visual_memory` and hot-apply without needing a redeploy.
 
 | Table Name | What It Persists |
 | :--- | :--- |
-| `zeus_config` | App settings (`config.txt` items: accounts/tokens, target channels, `prefix`, `listener_id`, `spam_sent_count`, `pokecoins_balance`, and fixed 6h `last_balance_check`; Supabase creds excluded) |
-| `zeus_history` | Caught, missed, fled, and newly learned Pokémon records (restored into Caught History & `.status history last <count>`) |
+| `zeus_config` | Live settings (`token`, `token2`, ..., `token_status*`, `pokemon_channel*`, `huggingface_token`, `huggingface_model`, `prefix`, `listener_id`, `spam_*`, `pokecoins_balance`, fixed 6h `last_balance_check`; Supabase credentials excluded) |
+| `zeus_history` | Opt-in only (`SUPABASE_SYNC_HISTORY=true`); by default (`false`), caught Pokémon history stays local in `history.json` |
 | `zeus_visual_memory` | 64-bit spawn image dHashes (`learned_pokemon.json`) so missed spawns auto-catch next time even after restarts |
 | `zeus_logs` | Mirrored terminal and runtime console logs loaded into `pages/logs.html` |
 | `zeus_runtime_state` | Latest engine stage (`detected`, `catch_sent`, `caught`, `missed`) and crash checkpoint JSON |

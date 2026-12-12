@@ -248,7 +248,12 @@ def add_log_structured(name, rarity, image_url="", details="", bot_source="POKET
         STRUCTURED_LOGS.pop()
         
     save_history()
-    _sync_supabase("push_history_entry", log_entry)
+    try:
+        import supabase
+        if supabase.is_history_supabase_enabled():
+            _sync_supabase("push_history_entry", log_entry)
+    except Exception:
+        pass
     _broadcast(json.dumps({"type": "structured_log", "data": log_entry}))
 
 def clear_history():
@@ -256,7 +261,12 @@ def clear_history():
     STRUCTURED_LOGS = []
     CURRENT_ENGINE_STATE = {"state": "reset", "image_url": "", "ts": 0.0}
     save_history()
-    _sync_supabase("clear_history")
+    try:
+        import supabase
+        if supabase.is_history_supabase_enabled():
+            _sync_supabase("clear_history")
+    except Exception:
+        pass
     _sync_supabase("save_runtime_state", "default", "reset", "", CURRENT_ENGINE_STATE)
     _broadcast(json.dumps({"type": "history_cleared"}))
 
@@ -450,11 +460,14 @@ async def handle_clear_logs(request):
     return web.json_response({"status": "cleared"})
 
 async def handle_health(request):
+    from utils import is_render_env, _is_supabase_env_active
     return web.json_response({
         "status": "ok",
         "project": os.getenv("PROJECT_NAME", "DARK ZEUS"),
         "port": ACTIVE_PORT,
         "dashboard_url": get_dashboard_url(),
+        "render_mode": is_render_env(),
+        "supabase_active": _is_supabase_env_active(),
     })
 
 async def handle_get_commands(request):

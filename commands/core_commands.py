@@ -2,7 +2,7 @@
 core_commands.py — Core text utility & configuration commands
 (.ping, .status, .prefix, .say, .set, .hftoken, .cid, .uid)
 """
-from utils import mask_secret, read_config, write_config
+from utils import is_render_env, mask_secret, read_config, write_config
 
 
 def _persist_config_updates(token, update_state_func, updates):
@@ -17,10 +17,18 @@ def _persist_config_updates(token, update_state_func, updates):
         write_config(updates)
 
 
-def handle_ping(bot, token, channel_id, state):
+def _get_vision_engine_label():
     from i_catch import is_deployment_env
 
-    engine = "ONNX (Deployment)" if is_deployment_env() else "PyTorch Local (Gen 1-9) + ONNX Fallback"
+    if is_render_env():
+        return "Render Safe (HF Router + Memory-Guarded ONNX, 10s FIFO Queue, +30% Wait)"
+    if is_deployment_env():
+        return "ONNX (Deployment)"
+    return "PyTorch Local (Gen 1-9) + ONNX Fallback"
+
+
+def handle_ping(bot, token, channel_id, state):
+    engine = _get_vision_engine_label()
     lines = [
         "Connection: ONLINE",
         "Gateway: ACTIVE & RESPONSIVE",
@@ -112,7 +120,6 @@ def _format_status_history(logs, count):
 
 
 def handle_status(bot, token, channel_id, state, args=None):
-    from i_catch import is_deployment_env
     from web_server import load_history
 
     logs = load_history()
@@ -128,7 +135,7 @@ def handle_status(bot, token, channel_id, state, args=None):
     hf_masked = mask_secret(state.get("huggingface_token") or config.get("huggingface_token", ""))
     target_chans = state.get("pokemon_channel") or config.get("pokemon_channel", "") or "ALL CHANNELS"
     pokecoins = config.get("pokecoins_balance", "0")
-    engine_mode = "ONNX (Deployment)" if is_deployment_env() else "PyTorch Local + ONNX Fallback"
+    engine_mode = _get_vision_engine_label()
 
     total = len(logs)
     successful = len([l for l in logs if l.get("status") == "success"])
@@ -227,7 +234,7 @@ def handle_hftoken(bot, token, channel_id, args, state, update_state_func):
     masked = mask_secret(new_hf)
     text_msg = (
         f"> **Hugging Face Token Updated!**\n"
-        f"> Saved `{masked}` to `config.txt`."
+        f"> Saved `{masked}` (live-synced to runtime & Supabase)."
     )
     return [f"HF Token saved: {masked}"], "HF Token Updated", text_msg
 

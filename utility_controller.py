@@ -56,15 +56,16 @@ def update_node_state(token, data):
         "huggingface_token": str,
         "huggingface_model": str,
     }
+    updates = {}
     for k, v in data.items():
         target_key = chan_key if k == "pokemon_channel" else k
         if k in key_map:
-            config[target_key] = key_map[k](v)
+            updates[target_key] = key_map[k](v)
         else:
-            config[target_key] = str(v)
-    
+            updates[target_key] = str(v)
+
     try:
-        write_config(config)
+        write_config(updates)
     except Exception as e:
         print(f"[{PROJECT_NAME}] Config write error: {e}")
 
@@ -116,7 +117,9 @@ def pick_afk_reply(config, token_idx=1, phrases_path=None):
 # ── Commands System ──────────────────────────────────────────────────────────
 import commands
 
-def on_message(resp, bot, token):
+def on_message(resp, bot, token, stop_event=None):
+    if stop_event is not None and stop_event.is_set():
+        return
     if resp.event.message:
         msg = resp.parsed.auto()
         author = msg.get("author", {}) or {}
@@ -178,6 +181,6 @@ def on_message(resp, bot, token):
             message_id=msg_id,
         )
 
-def setup(bot, token=None):
-    bot.gateway.command({"function": lambda resp: on_message(resp, bot, token), "name": "MESSAGE_CREATE"})
+def setup(bot, token=None, stop_event=None):
+    bot.gateway.command({"function": lambda resp: on_message(resp, bot, token, stop_event=stop_event), "name": "MESSAGE_CREATE"})
 

@@ -433,6 +433,117 @@ def run_supervisor():
     observer.join()
 
 
+ACTIVE_INSTANCES = {}  # slot_key -> {"token": str, "stop_event": Event, "bot": Any, "thread": Thread}
+INSTANCES_LOCK = threading.Lock()
+RECONCILE_EVENT = threading.Event()
+_WAITING_LOGGED = {"done": False}
+
+
+def collect_account_slots(cfg):
+    """Extracts ordered enabled Discord token slots (`token`, `token2`, ...) from config."""
+    def _sort_key(item):
+        k = item[0]
+        suf = k[len("token"):]
+        return int(suf) if suf.isdigit() else 1
+
+    slots = {}
+    seen_vals = set()
+    for k, v in sorted((cfg or {}).items(), key=_sort_key):
+        if k.startswith("token") and not k.startswith("token_status") and isinstance(v, str):
+            val = v.strip()
+            if val and val not in ("YOUR_TOKEN_HERE", "YOUR_DISCORD_USER_TOKEN") and val not in seen_vals:
+                status_key = "token_status" + k[len("token"):]
+                if str(cfg.get(status_key, "enabled") or "enabled").strip().lower() == "enabled":
+                    slots[k] = val
+                    seen_vals.add(val)
+    return slots
+
+
+def _stop_slot_instance(slot_key, rec):
+    import web_server
+    try:
+        rec["stop_event"].set()
+        bot_obj = rec.get("bot")
+        if bot_obj is not None and hasattr(bot_obj, "gateway"):
+            try:
+                bot_obj.gateway.close()
+            except Exception:
+                pass
+        web_server.add_log(f"[REAL-TIME ACCOUNTS] Stopped account slot '{slot_key}' without restart.")
+    except Exception:
+        pass
+
+
+def _start_slot_instance(slot_key, token, stop_event, instance_rec):
+    import discum
+    import i_catch
+    import spawner
+    import utility_controller
+    import web_server
+    from interaction_handler import interaction_handler
+
+    backoff = 5
+    while not stop_event.is_set():
+        bot = None
+        try:
+            web_server.add_log(f"Booting node [{slot_key}]: {token[:10]}...")
+            bot = discum.Client(token=token, log=False)
+            instance_rec["bot"] = bot
+
+            if slot_key == "token":
+                interaction_handler.set_bot(bot)
+            utility_controller.setup(bot, token, stop_event=stop_event)
+            i_catch.setup(bot, token, stop_event=stop_event)
+            spawner.setup(bot, token, stop_event=stop_event)
+
+            web_server.add_log(f"Node [{slot_key}] {token[:10]} SECURED AND ONLINE.")
+            bot.gateway.run()
+            if stop_event.is_set():
+                break
+            web_server.add_log(f"Node [{slot_key}] {token[:10]} gateway disconnected; reconnecting in {backoff}s...")
+        except Exception as e:
+            if stop_event.is_set():
+                break
+            web_server.add_log(f"NODE CRASHED ([{slot_key}] {token[:10]}): {e} — reconnecting in {backoff}s...")
+        if stop_event.wait(timeout=backoff):
+            break
+        backoff = min(backoff * 2, 30)
+
+
+def reconcile_account_instances(starter_fn=None):
+    """Synchronizes live Discord worker threads with the latest active account config without restart."""
+    import web_server
+
+    target_starter = starter_fn or _start_slot_instance
+    cfg_now = web_server.read_config()
+    desired = collect_account_slots(cfg_now)
+    with INSTANCES_LOCK:
+        # Stop removed, disabled, or edited tokens
+        for existing_slot in list(ACTIVE_INSTANCES.keys()):
+            rec = ACTIVE_INSTANCES[existing_slot]
+            if existing_slot not in desired or desired[existing_slot] != rec["token"]:
+                _stop_slot_instance(existing_slot, rec)
+                ACTIVE_INSTANCES.pop(existing_slot, None)
+
+        # Hot-start newly added or re-enabled tokens
+        for slot_key, tok in desired.items():
+            if slot_key not in ACTIVE_INSTANCES:
+                ev = threading.Event()
+                rec = {"token": tok, "stop_event": ev, "bot": None, "thread": None}
+                thr = threading.Thread(target=target_starter, args=(slot_key, tok, ev, rec), daemon=True)
+                rec["thread"] = thr
+                ACTIVE_INSTANCES[slot_key] = rec
+                web_server.add_log(f"[REAL-TIME ACCOUNTS] Hot-launching account slot '{slot_key}'...")
+                thr.start()
+
+        if not ACTIVE_INSTANCES and not _WAITING_LOGGED["done"]:
+            web_server.add_log("No valid token configured or all accounts are on HOLD! Add/enable accounts in Profiles or Supabase zeus_config.")
+            print(f"[{PROJECT_NAME}] Waiting for active account token in Profiles / Supabase zeus_config...")
+            _WAITING_LOGGED["done"] = True
+        elif ACTIVE_INSTANCES:
+            _WAITING_LOGGED["done"] = False
+
+
 def main_worker():
     _configure_console()
     os.chdir(BASE_DIR)
@@ -448,38 +559,20 @@ def main_worker():
     except Exception:
         pass
 
-    def start_instance(token):
-        backoff = 5
-        while True:
-            try:
-                web_server.add_log(f"Booting node: {token[:10]}...")
-                bot = discum.Client(token=token, log=False)
-
-                interaction_handler.set_bot(bot)
-                utility_controller.setup(bot, token)
-                i_catch.setup(bot, token)
-                spawner.setup(bot, token)
-
-                web_server.add_log(f"Node {token[:10]} SECURED AND ONLINE.")
-                bot.gateway.run()
-                web_server.add_log(f"Node {token[:10]} gateway disconnected; reconnecting in {backoff}s...")
-            except Exception as e:
-                web_server.add_log(f"NODE CRASHED ({token[:10]}): {e} — reconnecting in {backoff}s...")
-            time.sleep(backoff)
-            backoff = min(backoff * 2, 30)
+    import web_server
 
     if DEPENDENCIES_INSTALLED:
         web_server.install_terminal_sync()
-        try:
-            hydrate_config_from_env()
-        except Exception as env_err:
-            print(f"[{PROJECT_NAME}] [ENV] Hydration skipped: {env_err}")
         try:
             import supabase
             if supabase.sync_startup_state():
                 web_server.add_log("[SUPABASE] Synced remote crash-recovery state from zeus_* tables.")
         except Exception as sb_err:
             print(f"[{PROJECT_NAME}] [SUPABASE] Startup sync skipped: {sb_err}")
+        try:
+            hydrate_config_from_env()
+        except Exception as env_err:
+            print(f"[{PROJECT_NAME}] [ENV] Hydration skipped: {env_err}")
 
     preferred_port = int(os.environ.get("PORT", 8080))
     http_port = preferred_port if is_container_env() else find_available_port(preferred_port)
@@ -488,49 +581,24 @@ def main_worker():
     web_server.start_server(port=http_port, open_browser=should_open_browser())
 
     config = web_server.read_config()
-    print(f"[{PROJECT_NAME}] [CONFIG SYNCED] Successfully read configuration from config.txt")
+    print(f"[{PROJECT_NAME}] [CONFIG SYNCED] Successfully read active configuration.")
 
-    def _collect_tokens(cfg):
-        def _sort_key(item):
-            k = item[0]
-            suf = k[len("token"):]
-            return int(suf) if suf.isdigit() else 1
+    try:
+        from utils import register_token_reconcile_callback
+        register_token_reconcile_callback(RECONCILE_EVENT.set)
+    except Exception:
+        pass
 
-        found = []
-        for k, v in sorted(cfg.items(), key=_sort_key):
-            if k.startswith("token") and not k.startswith("token_status") and isinstance(v, str):
-                val = v.strip()
-                if val and val not in ("YOUR_TOKEN_HERE", "YOUR_DISCORD_USER_TOKEN") and val not in found:
-                    status_key = "token_status" + k[len("token"):]
-                    if cfg.get(status_key, "enabled") == "enabled":
-                        found.append(val)
-        return found
-
-    tokens_to_boot = _collect_tokens(config)
-    if not tokens_to_boot:
-        web_server.add_log("No valid token configured or all accounts are on HOLD! Open the dashboard Settings tab to set your tokens.")
-        wait_printed = False
-        while True:
-            if not wait_printed:
-                print(f"[{PROJECT_NAME}] Waiting for token to be configured in config.txt...")
-                wait_printed = True
-            try:
-                config = web_server.read_config()
-                tokens_to_boot = _collect_tokens(config)
-                if tokens_to_boot:
-                    break
-                time.sleep(3)
-            except KeyboardInterrupt:
-                return
-
-    web_server.add_log(f"Detected {len(tokens_to_boot)} token account(s). Launching Pokétwo engine instances...")
-    for idx, tok in enumerate(tokens_to_boot, start=1):
-        web_server.add_log(f"Launching bot instance #{idx}...")
-        threading.Thread(target=start_instance, args=(tok,), daemon=True).start()
+    initial_slots = collect_account_slots(config)
+    if initial_slots:
+        web_server.add_log(f"Detected {len(initial_slots)} active account(s). Launching Pokétwo engine instances...")
+    reconcile_account_instances()
 
     try:
         while True:
-            time.sleep(2)
+            RECONCILE_EVENT.wait(timeout=4.0)
+            RECONCILE_EVENT.clear()
+            reconcile_account_instances()
     except KeyboardInterrupt:
         sys.exit(0)
 

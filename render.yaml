@@ -10,6 +10,10 @@ services:
         value: "1"
       - key: RENDER
         value: "true"
+      - key: SUPABASE_ENABLED
+        value: "true"
+      - key: SUPABASE_SYNC_HISTORY
+        value: "false"
       - key: PROJECT_NAME
         value: DARK ZEUS
       - key: DISCORD_TOKEN
